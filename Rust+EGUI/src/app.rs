@@ -7,7 +7,7 @@ use eframe::egui;
 use fluent_egui::winui::{self, BackdropKind, FluentTheme, ThemeConfig};
 use fluent_egui::winui::prelude::*;
 
-use crate::config::AppConfig;
+use crate::config::{self, AppConfig};
 use crate::differ::{self, DiffStats};
 use crate::lua_engine::{LuaEngine, EXAMPLE_XML_TO_CODES, NEW_CONFIG_TEMPLATE};
 
@@ -79,8 +79,8 @@ impl ConverterApp {
 
         let mut engine = LuaEngine::new().expect("内置默认脚本应当可用");
         let mut config_file = None;
-        if let Some(path) = config.last_script.as_ref() {
-            let path = PathBuf::from(path);
+        if let Some(saved) = config.last_script.as_ref() {
+            let path = config::resolve_script_path(saved);
             if path.is_file() {
                 let info = engine.load_file(&path);
                 if info.error.is_none() {
@@ -186,6 +186,7 @@ impl ConverterApp {
     fn pick_config(&mut self) {
         let picked = rfd::FileDialog::new()
             .add_filter("Lua 配置", &["lua"])
+            .set_directory(config::app_dir())
             .set_title("选择转换配置（Lua 脚本）")
             .pick_file();
         let Some(path) = picked else {
@@ -199,7 +200,7 @@ impl ConverterApp {
             return;
         }
         self.config_file = Some(path.clone());
-        self.config.last_script = Some(path.to_string_lossy().to_string());
+        self.config.last_script = Some(config::store_script_path(&path));
         self.config.save();
         self.editor_code = self.engine.source.clone();
         self.editor_name = path
@@ -225,8 +226,11 @@ impl ConverterApp {
     }
 
     fn save_editor(&mut self) {
+        let config_dir = config::config_dir();
+        let _ = std::fs::create_dir_all(&config_dir);
         let path = rfd::FileDialog::new()
             .add_filter("Lua 配置", &["lua"])
+            .set_directory(config_dir)
             .set_file_name(&self.editor_name)
             .set_title("保存配置脚本")
             .save_file();
@@ -244,8 +248,8 @@ impl ConverterApp {
             self.notify(format!("脚本有错误，已保存但未加载：{err}"), NoticeKind::Error);
             return;
         }
-        self.config_file = Some(path);
-        self.config.last_script = Some(name.clone());
+        self.config_file = Some(path.clone());
+        self.config.last_script = Some(config::store_script_path(&path));
         self.config.save();
         self.editor_open = false;
         if !info.warnings.is_empty() {
@@ -491,6 +495,10 @@ impl ConverterApp {
         ui.add_space(6.0);
         ui.label("安全：禁用 io/os/package/debug，限制内存 64 MiB 与指令数；静态扫描到可疑调用会在转换页给出警告。");
         ui.label("背景材质：云母 / 亚克力为 Windows 11 原生效果，其它平台自动降级为 Fluent 表面。");
+        ui.label(format!(
+            "便携版：配置写在软件旁边的「配置」文件夹（{}），不写 C 盘用户目录。",
+            config::config_dir().display()
+        ));
         ui.add_space(6.0);
         ui.label("快捷键：Ctrl+Enter 转换 · Ctrl+O 打开 · Ctrl+S 保存 · Ctrl+L 清空");
     }
