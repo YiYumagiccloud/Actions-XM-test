@@ -4,12 +4,14 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use eframe::egui;
-use fluent_egui::winui::{self, BackdropKind, FluentTheme, ThemeConfig};
+use egui::RichText;
+use fluent_egui::winui::{self, BackdropKind, FluentIcon, FluentTheme, ThemeConfig, icon_font_id};
 use fluent_egui::winui::prelude::*;
 
 use crate::config::{self, AppConfig};
 use crate::differ::{self, DiffStats};
 use crate::lua_engine::{LuaEngine, EXAMPLE_XML_TO_CODES, NEW_CONFIG_TEMPLATE};
+use crate::ui_theme;
 
 const SAMPLE_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <_S>
@@ -64,6 +66,9 @@ pub struct ConverterApp {
     editor_name: String,
     editor_code: String,
     first_frame: bool,
+    font_patch_done: bool,
+    tab_index: usize,
+    settings_open: bool,
 }
 
 impl ConverterApp {
@@ -76,6 +81,8 @@ impl ConverterApp {
             FluentTheme::Light
         };
         winui::install(&cc.egui_ctx, ThemeConfig::new(theme));
+        // 注意：字体补丁不能在 new() 里做——install 的 set_fonts 要到下一帧才生效，
+        // 此刻读回的会是旧定义（缺图标字体）。改到 ui() 首帧调用，见 font_patch_done。
 
         let mut engine = LuaEngine::new().expect("内置默认脚本应当可用");
         let mut config_file = None;
@@ -107,6 +114,9 @@ impl ConverterApp {
             editor_name: "我的配置.lua".to_string(),
             editor_code: NEW_CONFIG_TEMPLATE.to_string(),
             first_frame: true,
+            font_patch_done: false,
+            tab_index: 0,
+            settings_open: false,
         };
         app.recompute_diff();
         app
@@ -324,68 +334,126 @@ impl ConverterApp {
 
     // ---------- 界面片段 ----------
 
+    /// 用 LayoutJob 分别指定图标字体与中文正文字体，避免中文被图标字体渲染成方块。
+    fn icon_text(ui: &egui::Ui, icon: FluentIcon, text: &str, size: f32) -> egui::text::LayoutJob {
+        let mut job = egui::text::LayoutJob::default();
+        let color = ui.visuals().text_color();
+        job.append(
+            &icon.glyph().to_string(),
+            0.0,
+            egui::TextFormat {
+                font_id: icon_font_id(size),
+                color,
+                ..Default::default()
+            },
+        );
+        job.append(
+            &format!("  {text}"),
+            0.0,
+            egui::TextFormat {
+                font_id: egui::FontId::proportional(13.5),
+                color,
+                ..Default::default()
+            },
+        );
+        job
+    }
+
+    /// 带 Segoe Fluent 图标的自建按钮，比默认按钮更贴近 WinUI 3。
+    fn fluent_btn(ui: &mut egui::Ui, icon: FluentIcon, label: &str) -> bool {
+        let job = Self::icon_text(ui, icon, label, 15.0);
+        let b = egui::Button::new(job)
+            .min_size(egui::vec2(0.0, 30.0));
+        ui.add(b).clicked()
+    }
+
     fn ui_toolbar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.horizontal_wrapped(|ui| {
-            // 用户要求：新建配置 / 选择配置 放在「开始转换」之前
-            if ui.button("新建配置").clicked() {
+            ui.spacing_mut().item_spacing.x = 6.0;
+
+            // 第一组：配置管理（用户要求放在「开始转换」之前）
+            if Self::fluent_btn(ui, FluentIcon::Add, "新建配置") {
                 self.new_config();
             }
-            if ui.button("选择配置").clicked() {
+            if Self::fluent_btn(ui, FluentIcon::Folder, "选择配置") {
                 self.pick_config();
             }
-            if ui.button("载入示例").clicked() {
+            if Self::fluent_btn(ui, FluentIcon::Palette, "载入示例") {
                 self.load_example();
             }
+
             ui.separator();
+
+            // 第二组：核心操作
             ui.winui(|ui| {
                 if ui.accent_button("开始转换").clicked() {
                     self.do_convert();
                 }
             });
-            if ui.button("打开 XML").clicked() {
+            if Self::fluent_btn(ui, FluentIcon::OpenFile, "打开 XML") {
                 self.open_xml();
             }
-            if ui.button("保存结果").clicked() {
+
+            ui.separator();
+
+            // 第三组：结果处理
+            if Self::fluent_btn(ui, FluentIcon::Save, "保存结果") {
                 self.save_result(ctx);
             }
-            if ui.button("复制结果").clicked() {
+            if Self::fluent_btn(ui, FluentIcon::Copy, "复制结果") {
                 ctx.copy_text(self.right.clone());
                 self.notify("已复制结果到剪贴板", NoticeKind::Info);
             }
-            if ui.button("清空").clicked() {
+            if Self::fluent_btn(ui, FluentIcon::Delete, "清空") {
                 self.clear_all();
             }
         });
     }
 
-    fn ui_theme_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.horizontal_wrapped(|ui| {
-            ui.label("外观");
-            if ui.button(if self.config.dark { "● 深色" } else { "○ 深色" }).clicked() {
-                self.set_theme(ctx, true);
-            }
-            if ui.button(if self.config.dark { "○ 浅色" } else { "● 浅色" }).clicked() {
+    /// 右上角的设置浮层：收纳主题与背景材质，避免主界面按钮堆积。
+    fn ui_settings_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let dark = self.config.dark;
+        ui.label(RichText::new("外观").strong().size(13.0));
+        ui.horizontal(|ui| {
+            let w = (ui.available_width() - 6.0) / 2.0;
+            let light_btn = egui::Button::new(RichText::new("☀  浅色").size(13.0))
+                .min_size(egui::vec2(w, 30.0))
+                .selected(!dark);
+            let dark_btn = egui::Button::new(RichText::new("🌙  深色").size(13.0))
+                .min_size(egui::vec2(w, 30.0))
+                .selected(dark);
+            if ui.add(light_btn).clicked() && dark {
                 self.set_theme(ctx, false);
             }
-            ui.separator();
-            ui.label("背景");
-            for (label, kind) in [
-                ("自动", BackdropKind::Auto),
-                ("云母", BackdropKind::Mica),
-                ("亚克力", BackdropKind::Acrylic),
-                ("选项卡", BackdropKind::Tabbed),
-                ("关闭", BackdropKind::None),
-            ] {
-                let key = backdrop_key(kind);
-                if ui.button(if self.config.backdrop == key {
-                    format!("● {label}")
-                } else {
-                    format!("○ {label}")
-                }).clicked() {
-                    self.set_backdrop(kind, key);
-                }
+            if ui.add(dark_btn).clicked() && !dark {
+                self.set_theme(ctx, true);
             }
         });
+
+        ui.add_space(8.0);
+        ui.label(RichText::new("窗口背景材质").strong().size(13.0));
+        ui.label(
+            RichText::new("云母 / 亚克力为 Windows 11 原生效果，其它平台自动降级。")
+                .size(11.5)
+                .weak(),
+        );
+        for (label, kind) in [
+            ("自动", BackdropKind::Auto),
+            ("云母 (Mica)", BackdropKind::Mica),
+            ("亚克力 (Acrylic)", BackdropKind::Acrylic),
+            ("选项卡 (Tabbed)", BackdropKind::Tabbed),
+            ("关闭", BackdropKind::None),
+        ] {
+            let key = backdrop_key(kind);
+            let selected = self.config.backdrop == key;
+            if ui
+                .selectable_label(selected, RichText::new(label).size(13.0))
+                .clicked()
+                && !selected
+            {
+                self.set_backdrop(kind, key);
+            }
+        }
     }
 
     fn ui_warnings(&self, ui: &mut egui::Ui) {
@@ -410,45 +478,110 @@ impl ConverterApp {
 
     fn ui_convert(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         self.ui_toolbar(ui, ctx);
-        ui.add_space(4.0);
-        ui.label(format!(
-            "当前配置：{} · 契约：get_left(input) → set_right(input)，改 .lua 文件无需重新编译",
-            self.engine.name
-        ));
+        ui.add_space(8.0);
+
+        // 当前配置条：一行说明 + 契约提示
+        egui::Frame::new()
+            .fill(ui.visuals().widgets.inactive.weak_bg_fill)
+            .corner_radius(6.0)
+            .inner_margin(egui::Margin::symmetric(12, 7))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(Self::icon_text(ui, FluentIcon::Settings, &self.engine.name, 14.0));
+                    ui.label(RichText::new("·").weak());
+                    ui.label(RichText::new("当前配置").size(12.5).weak());
+                    ui.label(RichText::new("·").weak());
+                    ui.label(RichText::new("契约：get_left(input) → set_right(input)，改 .lua 无需重新编译").size(12.5).weak());
+                });
+            });
+
         self.ui_warnings(ui);
-        ui.add_space(6.0);
+        ui.add_space(8.0);
 
         let available = ui.available_width();
-        let column = (available - 10.0) / 2.0;
+        let gap = 12.0;
+        let column = (available - gap) / 2.0;
+        let editor_height = ui.available_height().max(180.0) - 4.0;
+
         ui.horizontal(|ui| {
+            // 左：输入卡片
             ui.allocate_ui_with_layout(
                 egui::vec2(column, ui.available_height()),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
-                    ui.strong("输入（原文）");
-                    ui.add_sized(
-                        [column, ui.available_height() - 4.0],
-                        egui::TextEdit::multiline(&mut self.left)
-                            .code_editor()
-                            .hint_text("把 usrcheat.xml 原文贴在这里…"),
+                    self.editor_card(
+                        ui,
+                        "输入（原文）",
+                        FluentIcon::OpenFile,
+                        self.left.lines().count(),
+                        column,
+                        editor_height,
+                        true,
                     );
                 },
             );
-            ui.add_space(10.0);
+            ui.add_space(gap);
+            // 右：输出卡片
             ui.allocate_ui_with_layout(
                 egui::vec2(column, ui.available_height()),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
-                    ui.strong("输出（结果）");
-                    ui.add_sized(
-                        [column, ui.available_height() - 4.0],
-                        egui::TextEdit::multiline(&mut self.right)
-                            .code_editor()
-                            .hint_text("转换结果会出现在这里…"),
+                    self.editor_card(
+                        ui,
+                        "输出（结果）",
+                        FluentIcon::Save,
+                        self.right.lines().count(),
+                        column,
+                        editor_height,
+                        false,
                     );
                 },
             );
         });
+    }
+
+    /// 带标题栏与行数统计的代码编辑卡片。
+    /// `writable` 决定编辑结果是否写回 self.left/self.right（见下方调用处说明）。
+    fn editor_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        title: &str,
+        icon: FluentIcon,
+        lines: usize,
+        width: f32,
+        height: f32,
+        is_left: bool,
+    ) {
+        egui::Frame::new()
+            .fill(ui.visuals().widgets.inactive.weak_bg_fill)
+            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+            .corner_radius(8.0)
+            .inner_margin(egui::Margin::symmetric(10, 10))
+            .show(ui, |ui| {
+                ui.set_width(width - 20.0);
+                ui.horizontal(|ui| {
+                    ui.label(Self::icon_text(ui, icon, title, 15.0));
+                    ui.add_space(ui.available_width() - 60.0);
+                    ui.label(RichText::new(format!("{lines} 行")).size(11.5).weak());
+                });
+                ui.add_space(4.0);
+                let hint = if is_left {
+                    "把 usrcheat.xml 原文贴在这里…"
+                } else {
+                    "转换结果会出现在这里…"
+                };
+                let target = if is_left {
+                    &mut self.left
+                } else {
+                    &mut self.right
+                };
+                ui.add_sized(
+                    [width - 20.0, height - 34.0],
+                    egui::TextEdit::multiline(target)
+                        .code_editor()
+                        .hint_text(hint),
+                );
+            });
     }
 
     fn ui_diff(&mut self, ui: &mut egui::Ui) {
@@ -585,6 +718,13 @@ impl ConverterApp {
 
 impl eframe::App for ConverterApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // 首帧补丁字体：此时 fluent-egui 在 new() 里 set_fonts 的定义已生效，
+        // 读回的是含图标字体的完整定义，补进中文字体后不会破坏图标。
+        if !self.font_patch_done {
+            ui_theme::patch_fonts_for_chinese(ui.ctx());
+            self.font_patch_done = true;
+        }
+
         // Mica / Acrylic：只在首帧或切换后同步一次原生背景材质
         if !self.backdrop_applied {
             if let Some(window) = frame.winit_window() {
@@ -601,36 +741,100 @@ impl eframe::App for ConverterApp {
         let ctx = ui.ctx().clone();
 
         ui.winui(|ui| {
-            ui.page_header("金手指格式转换器", "Rust 重写版 · Fluent UI · Lua 可配置转换");
-            self.ui_theme_bar(ui, &ctx);
-            ui.separator();
+            // ---- 标题栏：干净的大标题 + 副标题，右上角为设置入口 ----
             ui.horizontal(|ui| {
-                for (tab, label) in [
-                    (Tab::Convert, "转换"),
-                    (Tab::Diff, "文本对比"),
-                    (Tab::About, "关于"),
-                ] {
-                    if ui.button(if self.tab == tab {
-                        format!("● {label}")
-                    } else {
-                        format!("○ {label}")
-                    }).clicked() {
-                        self.tab = tab;
-                        if tab == Tab::Diff {
-                            self.recompute_diff();
-                        }
-                    }
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("金手指格式转换器")
+                            .size(24.0)
+                            .strong(),
+                    );
+                    ui.label(
+                        RichText::new("金手指 XML → CAT / CODE  ·  内置 Lua，可热切换规则")
+                            .size(12.5)
+                            .weak(),
+                    );
+                });
+                ui.add_space(ui.available_width() - 90.0);
+                // 主题快捷切换
+                let icon = if self.config.dark {
+                    FluentIcon::Moon
+                } else {
+                    FluentIcon::Sun
+                };
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new(icon.glyph()).font(icon_font_id(18.0)))
+                            .frame(false)
+                            .min_size(egui::vec2(32.0, 32.0)),
+                    )
+                    .on_hover_text(if self.config.dark { "切换到浅色" } else { "切换到深色" })
+                    .clicked()
+                {
+                    self.set_theme(&ctx, !self.config.dark);
+                }
+                // 设置菜单按钮
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new(FluentIcon::Settings.glyph()).font(icon_font_id(18.0)))
+                            .frame(false)
+                            .min_size(egui::vec2(32.0, 32.0))
+                            .selected(self.settings_open),
+                    )
+                    .on_hover_text("外观设置")
+                    .clicked()
+                {
+                    self.settings_open = !self.settings_open;
                 }
             });
-            ui.separator();
+
+            // 设置浮层（可收起）
+            if self.settings_open {
+                ui.add_space(6.0);
+                egui::Frame::new()
+                    .fill(ui.visuals().widgets.inactive.weak_bg_fill)
+                    .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+                    .corner_radius(8.0)
+                    .inner_margin(egui::Margin::symmetric(14, 10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        self.ui_settings_panel(ui, &ctx);
+                    });
+            }
+
+            ui.add_space(10.0);
+
+            // ---- WinUI 风格分段标签页 ----
+            {
+                let mut selected = self.tab_index;
+                let response = ui.segmented(&mut selected, ["转换", "文本对比", "关于"]);
+                if response.changed() {
+                    self.tab_index = selected;
+                    self.tab = match selected {
+                        1 => Tab::Diff,
+                        2 => Tab::About,
+                        _ => Tab::Convert,
+                    };
+                    if self.tab == Tab::Diff {
+                        self.recompute_diff();
+                    }
+                }
+            }
+
+            ui.add_space(12.0);
+
             match self.tab {
                 Tab::Convert => self.ui_convert(ui, &ctx),
                 Tab::Diff => self.ui_diff(ui),
                 Tab::About => self.ui_about(ui),
             }
-            ui.add_space(6.0);
+
+            ui.add_space(8.0);
             ui.separator();
-            ui.label(&self.status);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(FluentIcon::Info.glyph()).font(icon_font_id(13.0)));
+                ui.label(RichText::new(&self.status).size(12.0).weak());
+            });
         });
 
         self.draw_notice(&ctx);
