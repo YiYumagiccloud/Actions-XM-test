@@ -1,0 +1,66 @@
+name: 构建金手指格式转换器 (Windows x64)
+
+# 放到仓库根目录的 .github/workflows/build-windows.yml
+# 代码在子目录 Rust+EGUI 里，所以各步骤都用 working-directory 指定。
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Rust+EGUI/**'
+      - '.github/workflows/build-windows.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'Rust+EGUI/**'
+  workflow_dispatch: # 也可以在 Actions 页面手动点运行
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-windows:
+    name: Windows x64 (MSVC)
+    runs-on: windows-latest
+
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: 缓存 Cargo 依赖
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: 'Rust+EGUI -> target'
+
+      - name: 编译 Release
+        working-directory: Rust+EGUI
+        run: cargo build --release --locked
+
+      - name: 运行单元测试
+        working-directory: Rust+EGUI
+        run: cargo test --locked
+
+      - name: 打包 exe 与 Lua 配置
+        working-directory: Rust+EGUI
+        shell: pwsh
+        run: |
+          $stage = 'package'
+          Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          Copy-Item 'target/release/jinshouzhi-converter.exe' $stage
+          Copy-Item -Recurse 'scripts' (Join-Path $stage 'scripts')
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath 'jinshouzhi-converter-win64.zip' -Force
+          Get-ChildItem 'jinshouzhi-converter-win64.zip' | Select-Object Name, Length
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: jinshouzhi-converter-win64
+          path: Rust+EGUI/jinshouzhi-converter-win64.zip
+          if-no-files-found: error
+          retention-days: 30
