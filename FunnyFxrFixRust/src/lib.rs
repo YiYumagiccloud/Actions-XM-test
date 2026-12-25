@@ -65,6 +65,16 @@ struct ImageSectionHeader {
     _characteristics: u32,
 }
 
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn MessageBoxA(
+        h_wnd: *mut c_void,
+        lp_text: *const u8,
+        lp_caption: *const u8,
+        u_type: u32,
+    ) -> i32;
+}
+
 unsafe extern "system" {
     fn GetModuleHandleW(lp_module_name: *const u16) -> *mut c_void;
     fn VirtualProtect(
@@ -79,12 +89,6 @@ unsafe extern "system" {
         dw_size: usize,
     ) -> i32;
     fn GetCurrentProcess() -> *mut c_void;
-    fn MessageBoxA(
-        h_wnd: *mut c_void,
-        lp_text: *const u8,
-        lp_caption: *const u8,
-        u_type: u32,
-    ) -> i32;
 }
 
 // ---------------------------------------------------------------------------
