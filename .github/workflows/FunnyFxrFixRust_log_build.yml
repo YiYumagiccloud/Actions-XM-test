@@ -29,13 +29,13 @@ jobs:
     - name: 编译 Rust DLL（带诊断日志）
       shell: pwsh
       run: |
-        cargo build --release --manifest-path FunnyFxrFixRust\Cargo.toml --target x86_64-pc-windows-msvc
+        cargo build --release --manifest-path FunnyFxrFixRustLog\Cargo.toml --target x86_64-pc-windows-msvc
 
     - name: 准备发布文件
       shell: pwsh
       run: |
         New-Item -ItemType Directory -Force output | Out-Null
-        Copy-Item FunnyFxrFixRust\target\x86_64-pc-windows-msvc\release\funny_fxr_fix.dll output\FunnyFxrFix.dll -Force
+        Copy-Item FunnyFxrFixRustLog\target\x86_64-pc-windows-msvc\release\funny_fxr_fix_log.dll output\FunnyFxrFix.dll -Force
         Get-Item output\FunnyFxrFix.dll | Select-Object Name, Length
 
     - name: 上传构建产物（Artifact）
