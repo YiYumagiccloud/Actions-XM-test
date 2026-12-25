@@ -391,7 +391,7 @@ pub extern "system" fn DllMain(hmodule: *mut c_void, reason: u32, _reserved: *mu
 
 static SYSTEM_DINPUT8: AtomicUsize = AtomicUsize::new(0);
 
-const E_FAIL: i32 = 0x8000_4000;
+const E_FAIL: i32 = 0x8000_4000u32 as i32;
 
 unsafe fn get_system_dinput8() -> *mut c_void {
     let mut h = SYSTEM_DINPUT8.load(Ordering::Acquire) as isize;
