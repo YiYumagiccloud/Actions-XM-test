@@ -16,15 +16,19 @@ namespace
     HANDLE g_logFile = INVALID_HANDLE_VALUE;
     std::mutex g_logMutex;
 
-    // 16 字节完整指令边界：
-    //   xorps xmm0,xmm0 (3) + comiss xmm0,[rbx+0x2470] (7) + mov [rbx+0x2374],ecx (6)
+    // 16 字节完整指令边界（从 AOB 命中 +3 处开始）：
+    //   cmovns ecx,eax (3) + comiss xmm0,[rbx+0x2470] (7) + mov [rbx+0x2374],ecx (6)
     // 用 16 字节绝对跳转 jmp [rip+0]; <addr> 覆盖，彻底摆脱 ±2GB 代码洞穴限制。
+    constexpr size_t kPatchOffset = 3;
     constexpr size_t kPatchLength = 16;
     constexpr size_t kCaveSize = 0x1000;
 
-    // 主 hook 特征码（17 字节，前 16 字节覆盖，末字节 0x72 = jb 仅作校验）
-    constexpr std::array<int, 17> kPattern = { {
+    // 主 hook 特征码（20 字节）：
+    //   xorps xmm0,xmm0 | cmovns ecx,eax | comiss xmm0,[rbx+0x2470] | mov [rbx+0x2374],ecx | jb
+    // 覆盖 AOB 命中 +3 起的 16 字节；末字节 0x72 = jb 仅作校验，不被覆盖。
+    constexpr std::array<int, 20> kPattern = { {
         0x0F, 0x57, 0xC0,
+        0x0F, 0x49, 0xC8,
         0x0F, 0x2F, 0x83, 0x70, 0x24, 0x00, 0x00,
         0x89, 0x8B, 0x74, 0x23, 0x00, 0x00,
         0x72
@@ -258,12 +262,13 @@ namespace
     bool SetupHook()
     {
         size_t matches = 0;
-        const uintptr_t scanAddr = ScanPattern(kPattern.data(), kPattern.size(), nullptr, &matches);
-        if (!scanAddr)
+        const uintptr_t hitAddr = ScanPattern(kPattern.data(), kPattern.size(), nullptr, &matches);
+        if (!hitAddr)
         {
             Log(L"[Chainsaw Phial] AOB1 not found.\r\n");
             return false;
         }
+        const uintptr_t scanAddr = hitAddr + kPatchOffset;
         if (matches > 1)
         {
             wchar_t msg[128];
@@ -281,7 +286,7 @@ namespace
 
         // 逐字节保留原有 cave 语义，末尾 8 字节填 returnAddr (= scanAddr + 16，即 jb)
         uint8_t code[] = {
-            0x0F, 0x57, 0xC0,                       // xorps xmm0,xmm0          （重放原指令）
+            0x0F, 0x49, 0xC8,                       // cmovns ecx,eax           （重放原指令）
             0x0F, 0x2F, 0x83, 0x70, 0x24, 0x00, 0x00, // comiss xmm0,[rbx+0x2470] （重放原指令，EFLAGS）
             0xF3, 0x0F, 0x10, 0x8B, 0x70, 0x24, 0x00, 0x00, // movss xmm1,[rbx+0x2470]
             0x0F, 0x57, 0xD2,                       // xorps xmm2,xmm2
@@ -354,6 +359,7 @@ namespace
 
     // SEH 必须放在不含任何需要展开的 C++ 对象的独立函数里，否则 MSVC 报 C2712。
     // 本函数只操作 bool 引用，不声明 std::string / std::lock_guard / RAII 对象。
+    // 严格门控：AOB1 主 hook 成功后才允许安装 AOB2，避免只打一半补丁导致行为异常。
     void TryInstallPatches(bool& hookDone, bool& resetDone)
     {
         __try
@@ -361,7 +367,7 @@ namespace
             if (!hookDone)
                 hookDone = SetupHook();
 
-            if (!resetDone)
+            if (hookDone && !resetDone)
                 resetDone = SetupResetTimePatch();
         }
         __except (EXCEPTION_EXECUTE_HANDLER)
@@ -383,7 +389,7 @@ namespace
         bool hookDone = false;
         bool resetDone = false;
 
-        // 两处补丁互不依赖，各自重试直到成功或超时
+        // 两处补丁串行门控：AOB1 未成功前绝不修改 AOB2；AOB1 成功后重试 AOB2 直到成功或超时
         for (DWORD waited = 0; waited < kTotalWaitMs && !(hookDone && resetDone); waited += kStepMs)
         {
             TryInstallPatches(hookDone, resetDone);
@@ -396,8 +402,10 @@ namespace
 
         if (hookDone && resetDone)
             Log(L"[Chainsaw Phial] All patches applied successfully.\r\n");
+        else if (!hookDone)
+            Log(L"[Chainsaw Phial] AOB1 failed; AOB2 skipped, no patches applied.\r\n");
         else
-            Log(L"[Chainsaw Phial] Some patches failed; remaining vanilla behavior.\r\n");
+            Log(L"[Chainsaw Phial] AOB1 applied but AOB2 failed.\r\n");
 
         // 在工作线程内关闭日志，避免 DllMain DETACH 与 WriteFile 竞态
         if (g_logFile != INVALID_HANDLE_VALUE)
