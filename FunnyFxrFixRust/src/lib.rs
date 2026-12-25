@@ -1,7 +1,8 @@
 //! FunnyFxrFix (Nexus Mods 11923, Elden Ring) —— Rust 零依赖重构版（带诊断日志）
 //!
-//! 与 C# (.NET 8 NativeAOT) 原版行为等价：
+//! 与 C# (.NET 8 NativeAOT) 原版补丁逻辑等价，并补齐加载器兼容性：
 //!   - 导出入口 ermokie()（对应 [UnmanagedCallersOnly(EntryPoint = "ermokie")]）
+//!   - 额外提供 DllMain 与 Load()，兼容只做 LoadLibrary 的加载器
 //!   - 扫描主模块 .text 段中的 _RTC_CheckStackVars 序言（31 字节 AOB，须唯一命中），
 //!     首字节改为 0xC3（ret）提前返回
 //!   - 扫描 mov eax,0xCCCCCCCC; rep stosd（7 字节 AOB），把每处 rep stosd 改为 66 90（2 字节 NOP）
@@ -19,7 +20,7 @@ use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::slice;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 const PAGE_EXECUTE_READWRITE: u32 = 0x40;
 const GENERIC_WRITE: u32 = 0x4000_0000;
@@ -27,6 +28,9 @@ const FILE_SHARE_READ: u32 = 0x0000_0001;
 const FILE_SHARE_WRITE: u32 = 0x0000_0002;
 const CREATE_ALWAYS: u32 = 2;
 const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
+const GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT: u32 = 0x0000_0002;
+const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS: u32 = 0x0000_0004;
+const DLL_PROCESS_ATTACH: u32 = 1;
 
 const RTC_AOB: &[i32] = &[
     0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18,
@@ -102,7 +106,13 @@ unsafe extern "system" {
 
 unsafe extern "system" {
     fn GetModuleHandleW(lp_module_name: *const u16) -> *mut c_void;
-    fn GetModuleFileNameW(lp_module_name: *const u16, lp_filename: *mut u16, n_size: u32) -> u32;
+    fn GetModuleHandleExW(
+        dw_flags: u32,
+        lp_module_name: *const c_void,
+        ph_module: *mut *mut c_void,
+    ) -> i32;
+    fn GetModuleFileNameW(h_module: *mut c_void, lp_filename: *mut u16, n_size: u32) -> u32;
+    fn DisableThreadLibraryCalls(h_module: *mut c_void) -> i32;
     fn CreateFileW(
         lp_file_name: *const u16,
         dw_desired_access: u32,
@@ -150,7 +160,8 @@ unsafe extern "system" {
 // ---------------------------------------------------------------------------
 
 static LOG_LOCK: AtomicBool = AtomicBool::new(false);
-static mut LOG_HANDLE: *mut c_void = ptr::null_mut();
+static mut LOG_HANDLES: [*mut c_void; 2] = [ptr::null_mut(); 2];
+static DLL_MODULE: AtomicUsize = AtomicUsize::new(0);
 
 struct LogGuard;
 impl LogGuard {
@@ -182,40 +193,53 @@ unsafe fn create_log_at(path: Vec<u16>) -> *mut c_void {
     )
 }
 
+unsafe fn self_module() -> *mut c_void {
+    let saved = DLL_MODULE.load(Ordering::SeqCst) as *mut c_void;
+    if !saved.is_null() {
+        return saved;
+    }
+    let mut h = ptr::null_mut();
+    GetModuleHandleExW(
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        ermokie as *const () as *const c_void,
+        &mut h,
+    );
+    h
+}
+
 unsafe fn init_log() {
     let _guard = LogGuard::lock();
-    if !LOG_HANDLE.is_null() {
+    if !LOG_HANDLES[0].is_null() || !LOG_HANDLES[1].is_null() {
         return;
     }
 
-    let mut buf = [0u16; 1024];
-    let len = GetModuleFileNameW(ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32) as usize;
     let suffix: Vec<u16> = "FunnyFxrFix.log\0".encode_utf16().collect();
 
-    if len > 0 && len < buf.len() {
-        let mut dir_end = len;
-        for i in (0..len).rev() {
-            if buf[i] == b'\\' as u16 || buf[i] == b'/' as u16 {
-                dir_end = i + 1;
-                break;
+    // 1) DLL 自身所在目录（通常是 mods\）
+    let hmod = self_module();
+    if !hmod.is_null() {
+        let mut buf = [0u16; 1024];
+        let len = GetModuleFileNameW(hmod, buf.as_mut_ptr(), buf.len() as u32) as usize;
+        if len > 0 && len < buf.len() {
+            let mut dir_end = len;
+            for i in (0..len).rev() {
+                if buf[i] == b'\\' as u16 || buf[i] == b'/' as u16 {
+                    dir_end = i + 1;
+                    break;
+                }
             }
+            let mut path = buf[..dir_end].to_vec();
+            path.extend_from_slice(&suffix);
+            LOG_HANDLES[0] = create_log_at(path);
         }
-        let mut path = buf[..dir_end].to_vec();
-        path.extend_from_slice(&suffix);
-        LOG_HANDLE = create_log_at(path);
     }
 
-    // 回退：DLL 同目录不可写时写到当前工作目录
-    if LOG_HANDLE.is_null() {
-        LOG_HANDLE = create_log_at(suffix);
-    }
+    // 2) 当前工作目录（游戏根目录，和 mod_loader_log.txt 放一起）
+    LOG_HANDLES[1] = create_log_at(suffix);
 }
 
 unsafe fn log_line(msg: &str) {
     let _guard = LogGuard::lock();
-    if LOG_HANDLE.is_null() {
-        return;
-    }
     let mut st = SystemTime::default();
     GetLocalTime(&mut st);
     let line = format!(
@@ -223,14 +247,21 @@ unsafe fn log_line(msg: &str) {
         st.w_hour, st.w_minute, st.w_second, st.w_milliseconds, msg
     );
     let bytes = line.as_bytes();
-    let mut written = 0u32;
-    WriteFile(
-        LOG_HANDLE,
-        bytes.as_ptr() as *const c_void,
-        bytes.len() as u32,
-        &mut written,
-        ptr::null_mut(),
-    );
+    let h0 = LOG_HANDLES[0];
+    let h1 = LOG_HANDLES[1];
+    for handle in [h0, h1] {
+        if handle.is_null() {
+            continue;
+        }
+        let mut written = 0u32;
+        WriteFile(
+            handle,
+            bytes.as_ptr() as *const c_void,
+            bytes.len() as u32,
+            &mut written,
+            ptr::null_mut(),
+        );
+    }
 }
 
 fn hex_bytes(data: &[u8]) -> String {
@@ -528,11 +559,14 @@ unsafe fn apply_patch() {
 }
 
 // ---------------------------------------------------------------------------
-// 导出入口（Mod Engine 2 调用）
+// 入口：兼容所有加载方式
+//   - DllMain: techiew/EldenRingModLoader（原版与 Rust 版）只 LoadLibrary，
+//      不调用任何自定义导出，因此必须在 DllMain 里自行启动补丁线程
+//   - Load:    兼容调用 Load() 的加载器
+//   - ermokie: 兼容 Mod Engine 2 的 [UnmanagedCallersOnly] 入口
 // ---------------------------------------------------------------------------
 
-#[no_mangle]
-pub extern "C" fn ermokie() {
+fn run_patch() {
     static CALLED: AtomicBool = AtomicBool::new(false);
     if CALLED.swap(true, Ordering::SeqCst) {
         return;
@@ -540,12 +574,12 @@ pub extern "C" fn ermokie() {
 
     unsafe {
         init_log();
-        log_line("[ermokie] entry called (LOG build)");
+        log_line("[entry] patch entry called (LOG build)");
     }
 
     let result = catch_unwind(AssertUnwindSafe(|| unsafe { apply_patch() }));
     match result {
-        Ok(()) => unsafe { log_line("[ermokie] finished without panic") },
+        Ok(()) => unsafe { log_line("[entry] finished without panic") },
         Err(e) => {
             unsafe { log_line(&format!("[PANIC] {}", panic_message(&*e))) };
             unsafe {
@@ -558,4 +592,38 @@ pub extern "C" fn ermokie() {
             }
         }
     }
+}
+
+unsafe extern "system" fn patch_thread(_param: *mut c_void) -> u32 {
+    let _ = catch_unwind(AssertUnwindSafe(run_patch));
+    0
+}
+
+#[no_mangle]
+pub extern "system" fn DllMain(hmodule: *mut c_void, reason: u32, _reserved: *mut c_void) -> i32 {
+    if reason == DLL_PROCESS_ATTACH {
+        DLL_MODULE.store(hmodule as usize, Ordering::SeqCst);
+        unsafe {
+            DisableThreadLibraryCalls(hmodule);
+            CreateThread(
+                ptr::null_mut(),
+                0,
+                Some(patch_thread),
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+            );
+        }
+    }
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn Load() {
+    run_patch();
+}
+
+#[no_mangle]
+pub extern "C" fn ermokie() {
+    run_patch();
 }
