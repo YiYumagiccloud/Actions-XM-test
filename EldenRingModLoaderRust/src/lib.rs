@@ -1,7 +1,7 @@
 //! EldenRingModLoader —— Rust 零依赖重构版
 //!
 //! 与 techiew/EldenRingModLoader 行为等价：
-//!   - 产物 dinput8.dll，通过链接器转发 6 个 dinput8 导出到系统 DLL
+//!   - 产物 dinput8.dll，手写转发 6 个 dinput8 导出到系统 System32\dinput8.dll
 //!   - DllMain 启动工作线程，等待 load_delay 后按 load order 加载 mods 目录下的 DLL
 //!   - 支持 mods\<name>\load.txt 与 mod_loader_config.ini [loadorder] 覆盖
 //!   - 日志写入当前目录 mod_loader_log.txt，可选 show_terminal 打开控制台
@@ -55,6 +55,7 @@ unsafe extern "system" {
 
 unsafe extern "system" {
     fn LoadLibraryA(lp_lib_file_name: *const u8) -> *mut c_void;
+    fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const u8) -> *mut c_void;
     fn CreateThread(
         lp_thread_attributes: *mut c_void,
         dw_stack_size: usize,
@@ -369,6 +370,8 @@ pub extern "system" fn DllMain(hmodule: *mut c_void, reason: u32, _reserved: *mu
     if reason == DLL_PROCESS_ATTACH {
         unsafe {
             DisableThreadLibraryCalls(hmodule);
+            // 提前加载系统 dinput8.dll，确保导出转发随时可用
+            get_system_dinput8();
             CreateThread(
                 ptr::null_mut(),
                 0,
@@ -380,4 +383,107 @@ pub extern "system" fn DllMain(hmodule: *mut c_void, reason: u32, _reserved: *mu
         }
     }
     1
+}
+
+// ---------------------------------------------------------------------------
+// dinput8 导出转发（等价原版 6 条 #pragma comment(linker, "/export:...")）
+// ---------------------------------------------------------------------------
+
+static SYSTEM_DINPUT8: AtomicUsize = AtomicUsize::new(0);
+
+const E_FAIL: i32 = 0x8000_4000;
+
+unsafe fn get_system_dinput8() -> *mut c_void {
+    let mut h = SYSTEM_DINPUT8.load(Ordering::Acquire) as isize;
+    if h == 0 {
+        let loaded = LoadLibraryA(b"C:\\Windows\\System32\\dinput8.dll\0".as_ptr());
+        SYSTEM_DINPUT8.store(loaded as usize, Ordering::Release);
+        h = loaded as isize;
+    }
+    h as *mut c_void
+}
+
+unsafe fn resolve(name: &[u8]) -> *mut c_void {
+    let h = get_system_dinput8();
+    if h.is_null() {
+        return ptr::null_mut();
+    }
+    GetProcAddress(h, name.as_ptr())
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn DirectInput8Create(
+    hinst: *mut c_void,
+    dw_version: u32,
+    riid: *const c_void,
+    ppv: *mut *mut c_void,
+    punk_outer: *mut c_void,
+) -> i32 {
+    let p = resolve(b"DirectInput8Create\0");
+    if p.is_null() {
+        return E_FAIL;
+    }
+    let f: unsafe extern "system" fn(
+        *mut c_void,
+        u32,
+        *const c_void,
+        *mut *mut c_void,
+        *mut c_void,
+    ) -> i32 = std::mem::transmute(p);
+    f(hinst, dw_version, riid, ppv, punk_outer)
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn DllCanUnloadNow() -> i32 {
+    let p = resolve(b"DllCanUnloadNow\0");
+    if p.is_null() {
+        return E_FAIL;
+    }
+    let f: unsafe extern "system" fn() -> i32 = std::mem::transmute(p);
+    f()
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn DllGetClassObject(
+    rclsid: *const c_void,
+    riid: *const c_void,
+    ppv: *mut *mut c_void,
+) -> i32 {
+    let p = resolve(b"DllGetClassObject\0");
+    if p.is_null() {
+        return E_FAIL;
+    }
+    let f: unsafe extern "system" fn(*const c_void, *const c_void, *mut *mut c_void) -> i32 =
+        std::mem::transmute(p);
+    f(rclsid, riid, ppv)
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn DllRegisterServer() -> i32 {
+    let p = resolve(b"DllRegisterServer\0");
+    if p.is_null() {
+        return E_FAIL;
+    }
+    let f: unsafe extern "system" fn() -> i32 = std::mem::transmute(p);
+    f()
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn DllUnregisterServer() -> i32 {
+    let p = resolve(b"DllUnregisterServer\0");
+    if p.is_null() {
+        return E_FAIL;
+    }
+    let f: unsafe extern "system" fn() -> i32 = std::mem::transmute(p);
+    f()
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn GetdfDIJoystick() -> *mut c_void {
+    let p = resolve(b"GetdfDIJoystick\0");
+    if p.is_null() {
+        return ptr::null_mut();
+    }
+    let f: unsafe extern "system" fn() -> *mut c_void = std::mem::transmute(p);
+    f()
 }
