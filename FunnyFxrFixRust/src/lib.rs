@@ -443,6 +443,7 @@ unsafe fn apply_patch() {
 
     if rtc.len() != 1 {
         log_line("[FAIL] RTC_AOB must match exactly 1 time; aborting, NO patches applied.");
+        show_error();
         return;
     }
 
@@ -452,6 +453,11 @@ unsafe fn apply_patch() {
         FILL_AOB.len(),
         fills.len()
     ));
+    if fills.len() >= 512 {
+        log_line("[FAIL] FILL_AOB matches >= 512 (safety limit); aborting, NO patches applied.");
+        show_error();
+        return;
+    }
     for (i, &a) in fills.iter().enumerate() {
         log_line(&format!(
             "  FILL #{} @0x{:016X} (RVA +0x{:X}, patch@0x{:016X})",
@@ -559,12 +565,23 @@ unsafe fn apply_patch() {
 }
 
 // ---------------------------------------------------------------------------
-// 入口：兼容所有加载方式
+// 入口：兼容所有加载方式（与作者 C++ 版对齐：DllMain 同步执行补丁）
 //   - DllMain: techiew/EldenRingModLoader（原版与 Rust 版）只 LoadLibrary，
-//      不调用任何自定义导出，因此必须在 DllMain 里自行启动补丁线程
+//      不调用任何自定义导出，因此必须在 DllMain 里直接执行补丁
 //   - Load:    兼容调用 Load() 的加载器
 //   - ermokie: 兼容 Mod Engine 2 的 [UnmanagedCallersOnly] 入口
 // ---------------------------------------------------------------------------
+
+fn show_error() {
+    unsafe {
+        MessageBoxA(
+            ptr::null_mut(),
+            b"Failed to apply patch\0".as_ptr(),
+            b"FunnyFxrFix\0".as_ptr(),
+            0x10, // MB_ICONERROR
+        );
+    }
+}
 
 fn run_patch() {
     static CALLED: AtomicBool = AtomicBool::new(false);
@@ -582,38 +599,17 @@ fn run_patch() {
         Ok(()) => unsafe { log_line("[entry] finished without panic") },
         Err(e) => {
             unsafe { log_line(&format!("[PANIC] {}", panic_message(&*e))) };
-            unsafe {
-                MessageBoxA(
-                    ptr::null_mut(),
-                    b"Failed to apply patch\0".as_ptr(),
-                    b"\0".as_ptr(),
-                    0,
-                );
-            }
+            show_error();
         }
     }
-}
-
-unsafe extern "system" fn patch_thread(_param: *mut c_void) -> u32 {
-    let _ = catch_unwind(AssertUnwindSafe(run_patch));
-    0
 }
 
 #[no_mangle]
 pub extern "system" fn DllMain(hmodule: *mut c_void, reason: u32, _reserved: *mut c_void) -> i32 {
     if reason == DLL_PROCESS_ATTACH {
         DLL_MODULE.store(hmodule as usize, Ordering::SeqCst);
-        unsafe {
-            DisableThreadLibraryCalls(hmodule);
-            CreateThread(
-                ptr::null_mut(),
-                0,
-                Some(patch_thread),
-                ptr::null_mut(),
-                0,
-                ptr::null_mut(),
-            );
-        }
+        unsafe { DisableThreadLibraryCalls(hmodule) };
+        run_patch();
     }
     1
 }
