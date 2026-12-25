@@ -1,0 +1,17 @@
+[package]
+name = "chainsaw-phial"
+version = "1.0.0"
+edition = "2021"
+
+[lib]
+name = "chainsaw_phial"
+crate-type = ["cdylib"]
+
+# 零外部依赖：Win32 API 直接声明，编译产物体积小、无 crates.io 网络依赖
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
