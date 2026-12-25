@@ -1,4 +1,4 @@
-//! FunnyFxrFix (Nexus Mods 11923, Elden Ring) —— Rust 零依赖重构版
+//! FunnyFxrFix (Nexus Mods 11923, Elden Ring) —— Rust 零依赖重构版（带诊断日志）
 //!
 //! 与 C# (.NET 8 NativeAOT) 原版行为等价：
 //!   - 导出入口 ermokie()（对应 [UnmanagedCallersOnly(EntryPoint = "ermokie")]）
@@ -6,15 +6,27 @@
 //!     首字节改为 0xC3（ret）提前返回
 //!   - 扫描 mov eax,0xCCCCCCCC; rep stosd（7 字节 AOB），把每处 rep stosd 改为 66 90（2 字节 NOP）
 //!   - 异常时弹出 MessageBoxA("Failed to apply patch")
+//!
+//! 本版本新增：
+//!   - 在 DLL 同目录写 FunnyFxrFix.log（CREATE_ALWAYS，每次启动覆盖）
+//!   - 记录入口调用、PE/.text 定位、两条 AOB 的全部命中地址、每次写入前后字节与页保护
+//!   - 3 秒后后台复查所有补丁点，判断是否被游戏或其他 MOD 覆盖回去
 
 #![allow(non_snake_case)]
 
+use std::any::Any;
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::slice;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const PAGE_EXECUTE_READWRITE: u32 = 0x40;
+const GENERIC_WRITE: u32 = 0x4000_0000;
+const FILE_SHARE_READ: u32 = 0x0000_0001;
+const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+const CREATE_ALWAYS: u32 = 2;
+const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
 
 const RTC_AOB: &[i32] = &[
     0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18,
@@ -65,6 +77,19 @@ struct ImageSectionHeader {
     _characteristics: u32,
 }
 
+#[repr(C)]
+#[derive(Default)]
+struct SystemTime {
+    w_year: u16,
+    w_month: u16,
+    w_day_of_week: u16,
+    w_day: u16,
+    w_hour: u16,
+    w_minute: u16,
+    w_second: u16,
+    w_milliseconds: u16,
+}
+
 #[link(name = "user32")]
 unsafe extern "system" {
     fn MessageBoxA(
@@ -77,6 +102,26 @@ unsafe extern "system" {
 
 unsafe extern "system" {
     fn GetModuleHandleW(lp_module_name: *const u16) -> *mut c_void;
+    fn GetModuleFileNameW(lp_module_name: *const u16, lp_filename: *mut u16, n_size: u32) -> u32;
+    fn CreateFileW(
+        lp_file_name: *const u16,
+        dw_desired_access: u32,
+        dw_share_mode: u32,
+        lp_security_attributes: *mut c_void,
+        dw_creation_disposition: u32,
+        dw_flags_and_attributes: u32,
+        h_template_file: *mut c_void,
+    ) -> *mut c_void;
+    fn WriteFile(
+        h_file: *mut c_void,
+        lp_buffer: *const c_void,
+        n_number_of_bytes_to_write: u32,
+        lp_number_of_bytes_written: *mut u32,
+        lp_overlapped: *mut c_void,
+    ) -> i32;
+    fn CloseHandle(h_object: *mut c_void) -> i32;
+    fn GetLocalTime(lp_system_time: *mut SystemTime);
+    fn GetLastError() -> u32;
     fn VirtualProtect(
         lp_address: *mut c_void,
         dw_size: usize,
@@ -89,13 +134,127 @@ unsafe extern "system" {
         dw_size: usize,
     ) -> i32;
     fn GetCurrentProcess() -> *mut c_void;
+    fn CreateThread(
+        lp_thread_attributes: *mut c_void,
+        dw_stack_size: usize,
+        lp_start_address: Option<unsafe extern "system" fn(*mut c_void) -> u32>,
+        lp_parameter: *mut c_void,
+        dw_creation_flags: u32,
+        lp_thread_id: *mut u32,
+    ) -> *mut c_void;
+    fn Sleep(dw_milliseconds: u32);
+}
+
+// ---------------------------------------------------------------------------
+// 线程安全的日志（纯 ASCII 行，UTF-16 路径）
+// ---------------------------------------------------------------------------
+
+static LOG_LOCK: AtomicBool = AtomicBool::new(false);
+static mut LOG_HANDLE: *mut c_void = ptr::null_mut();
+
+struct LogGuard;
+impl LogGuard {
+    fn lock() -> Self {
+        while LOG_LOCK
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            std::hint::spin_loop();
+        }
+        LogGuard
+    }
+}
+impl Drop for LogGuard {
+    fn drop(&mut self) {
+        LOG_LOCK.store(false, Ordering::Release);
+    }
+}
+
+unsafe fn create_log_at(path: Vec<u16>) -> *mut c_void {
+    CreateFileW(
+        path.as_ptr(),
+        GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        ptr::null_mut(),
+        CREATE_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL,
+        ptr::null_mut(),
+    )
+}
+
+unsafe fn init_log() {
+    let _guard = LogGuard::lock();
+    if !LOG_HANDLE.is_null() {
+        return;
+    }
+
+    let mut buf = [0u16; 1024];
+    let len = GetModuleFileNameW(ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32) as usize;
+    let suffix: Vec<u16> = "FunnyFxrFix.log\0".encode_utf16().collect();
+
+    if len > 0 && len < buf.len() {
+        let mut dir_end = len;
+        for i in (0..len).rev() {
+            if buf[i] == b'\\' as u16 || buf[i] == b'/' as u16 {
+                dir_end = i + 1;
+                break;
+            }
+        }
+        let mut path = buf[..dir_end].to_vec();
+        path.extend_from_slice(&suffix);
+        LOG_HANDLE = create_log_at(path);
+    }
+
+    // 回退：DLL 同目录不可写时写到当前工作目录
+    if LOG_HANDLE.is_null() {
+        LOG_HANDLE = create_log_at(suffix);
+    }
+}
+
+unsafe fn log_line(msg: &str) {
+    let _guard = LogGuard::lock();
+    if LOG_HANDLE.is_null() {
+        return;
+    }
+    let mut st = SystemTime::default();
+    GetLocalTime(&mut st);
+    let line = format!(
+        "[{:02}:{:02}:{:02}.{:03}] {}\r\n",
+        st.w_hour, st.w_minute, st.w_second, st.w_milliseconds, msg
+    );
+    let bytes = line.as_bytes();
+    let mut written = 0u32;
+    WriteFile(
+        LOG_HANDLE,
+        bytes.as_ptr() as *const c_void,
+        bytes.len() as u32,
+        &mut written,
+        ptr::null_mut(),
+    );
+}
+
+fn hex_bytes(data: &[u8]) -> String {
+    data.iter()
+        .map(|b| format!("{:02X}", b))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn panic_message(payload: &(dyn Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "non-string panic".to_string()
+    }
 }
 
 // ---------------------------------------------------------------------------
 // 模块与 .text 段
 // ---------------------------------------------------------------------------
 
-unsafe fn find_text() -> Option<(*const u8, usize)> {
+unsafe fn find_text() -> Option<(*const u8, usize, usize, usize, u16, u16, u32, u32)> {
     let base = GetModuleHandleW(ptr::null()) as usize;
     if base == 0 {
         return None;
@@ -122,6 +281,12 @@ unsafe fn find_text() -> Option<(*const u8, usize)> {
             return Some((
                 (base + sec.virtual_address as usize) as *const u8,
                 sec.virtual_size as usize,
+                base,
+                dos.e_lfanew as usize,
+                nt.file_header.number_of_sections,
+                nt.file_header.size_of_optional_header,
+                sec.virtual_address,
+                sec.virtual_size,
             ));
         }
     }
@@ -155,36 +320,209 @@ unsafe fn find_all(text: *const u8, text_size: usize, pattern: &[i32]) -> Vec<us
     results
 }
 
-/// 等价原版 Patcher.Write：临时 RWX 写入并还原页保护
-unsafe fn write_bytes(address: usize, bytes: &[u8]) {
+// ---------------------------------------------------------------------------
+// 带回读校验的写入
+// ---------------------------------------------------------------------------
+
+unsafe fn write_bytes_checked(
+    address: usize,
+    bytes: &[u8],
+) -> Result<(u32, Vec<u8>, Vec<u8>, i32, i32), u32> {
+    let before = slice::from_raw_parts(address as *const u8, bytes.len()).to_vec();
     let mut old = 0u32;
     if VirtualProtect(address as *mut c_void, bytes.len(), PAGE_EXECUTE_READWRITE, &mut old) == 0 {
-        return;
+        return Err(GetLastError());
     }
     {
         let dst = slice::from_raw_parts_mut(address as *mut u8, bytes.len());
         dst.copy_from_slice(bytes);
     }
-    VirtualProtect(address as *mut c_void, bytes.len(), old, &mut old);
-    FlushInstructionCache(GetCurrentProcess(), address as *const c_void, bytes.len());
+    let mut restore_old = 0u32;
+    let restored = VirtualProtect(address as *mut c_void, bytes.len(), old, &mut restore_old);
+    let flushed = FlushInstructionCache(GetCurrentProcess(), address as *const c_void, bytes.len());
+    let after = slice::from_raw_parts(address as *const u8, bytes.len()).to_vec();
+    Ok((old, before, after, restored, flushed))
 }
 
-fn patch() {
-    let (text, text_size) = match unsafe { find_text() } {
-        Some(v) => v,
-        None => return,
-    };
-    unsafe {
-        let rtc = find_all(text, text_size, RTC_AOB);
-        // 原版要求唯一命中，否则直接返回
-        if rtc.len() != 1 {
-            return;
-        }
-        let fills = find_all(text, text_size, FILL_AOB);
+#[repr(C)]
+struct PatchRecord {
+    addr: usize,
+    expected: [u8; 2],
+    len: usize,
+    label: u8, // 0 = RTC, 1 = FILL
+    index: usize,
+}
 
-        write_bytes(rtc[0], &[0xC3]); // ret：提前返回 _RTC_CheckStackVars
-        for f in fills {
-            write_bytes(f + 5, &[0x66, 0x90]); // nop 掉 rep stosd
+unsafe extern "system" fn verify_thread(param: *mut c_void) -> u32 {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let records = Box::from_raw(param as *mut Vec<PatchRecord>);
+        Sleep(3000);
+        log_line("=== delayed verify (+3s) ===");
+        for r in records.iter() {
+            let cur = slice::from_raw_parts(r.addr as *const u8, r.len);
+            let ok = cur == &r.expected[..r.len];
+            log_line(&format!(
+                "  {} #{} @0x{:016X}: expected=[{}] actual=[{}] -> {}",
+                if r.label == 0 { "RTC " } else { "FILL" },
+                r.index,
+                r.addr,
+                hex_bytes(&r.expected[..r.len]),
+                hex_bytes(cur),
+                if ok { "STILL APPLIED" } else { "REVERTED!" }
+            ));
+        }
+        log_line("=== delayed verify done ===");
+    }));
+    0
+}
+
+unsafe fn apply_patch() {
+    log_line("=== FunnyFxrFix Rust (LOG build) ===");
+
+    let (text, text_size, base, lfanew, num_sections, size_opt, text_rva, text_vsize) =
+        match find_text() {
+            Some(v) => v,
+            None => {
+                log_line("[FAIL] find_text: cannot locate main module / PE header / .text section");
+                return;
+            }
+        };
+
+    log_line(&format!(
+        "[PE] base=0x{:016X} e_lfanew=0x{:X} sections={} size_of_optional_header=0x{:X}",
+        base, lfanew, num_sections, size_opt
+    ));
+    log_line(&format!(
+        "[.text] RVA=0x{:X} size=0x{:X} range=[0x{:016X}, 0x{:016X})",
+        text_rva,
+        text_vsize,
+        text as usize,
+        text as usize + text_size
+    ));
+
+    let rtc = find_all(text, text_size, RTC_AOB);
+    log_line(&format!(
+        "[scan] RTC_AOB ({} B) matches = {}",
+        RTC_AOB.len(),
+        rtc.len()
+    ));
+    for (i, &a) in rtc.iter().enumerate() {
+        log_line(&format!("  RTC #{} @0x{:016X} (RVA +0x{:X})", i, a, a - base));
+    }
+
+    if rtc.len() != 1 {
+        log_line("[FAIL] RTC_AOB must match exactly 1 time; aborting, NO patches applied.");
+        return;
+    }
+
+    let fills = find_all(text, text_size, FILL_AOB);
+    log_line(&format!(
+        "[scan] FILL_AOB ({} B) matches = {}",
+        FILL_AOB.len(),
+        fills.len()
+    ));
+    for (i, &a) in fills.iter().enumerate() {
+        log_line(&format!(
+            "  FILL #{} @0x{:016X} (RVA +0x{:X}, patch@0x{:016X})",
+            i,
+            a,
+            a - base,
+            a + 5
+        ));
+    }
+
+    let mut records: Vec<PatchRecord> = Vec::new();
+
+    // 补丁 1：_RTC_CheckStackVars 序言首字节 -> 0xC3 (ret)
+    let rtc_addr = rtc[0];
+    match write_bytes_checked(rtc_addr, &[0xC3]) {
+        Ok((old, before, after, restored, flushed)) => {
+            let verified = after == [0xC3];
+            log_line(&format!(
+                "[patch] RTC @0x{:016X}: old_protect=0x{:X} before=[{}] write=[C3] after=[{}] restore={} flush={} verify={}",
+                rtc_addr,
+                old,
+                hex_bytes(&before),
+                hex_bytes(&after),
+                restored,
+                flushed,
+                if verified { "OK" } else { "MISMATCH" }
+            ));
+            records.push(PatchRecord {
+                addr: rtc_addr,
+                expected: [0xC3, 0],
+                len: 1,
+                label: 0,
+                index: 0,
+            });
+        }
+        Err(err) => {
+            log_line(&format!(
+                "[FAIL] RTC @0x{:016X}: VirtualProtect failed, GetLastError={}",
+                rtc_addr, err
+            ));
+        }
+    }
+
+    // 补丁 2：每处 rep stosd (F3 AB) -> 66 90 (2 字节 NOP)
+    let mut fill_ok = 0usize;
+    for (i, &f) in fills.iter().enumerate() {
+        let addr = f + 5;
+        match write_bytes_checked(addr, &[0x66, 0x90]) {
+            Ok((old, before, after, restored, flushed)) => {
+                let verified = after == [0x66, 0x90];
+                log_line(&format!(
+                    "[patch] FILL #{} @0x{:016X}: old_protect=0x{:X} before=[{}] write=[66 90] after=[{}] restore={} flush={} verify={}",
+                    i,
+                    addr,
+                    old,
+                    hex_bytes(&before),
+                    hex_bytes(&after),
+                    restored,
+                    flushed,
+                    if verified { "OK" } else { "MISMATCH" }
+                ));
+                if verified {
+                    fill_ok += 1;
+                }
+                records.push(PatchRecord {
+                    addr,
+                    expected: [0x66, 0x90],
+                    len: 2,
+                    label: 1,
+                    index: i,
+                });
+            }
+            Err(err) => {
+                log_line(&format!(
+                    "[FAIL] FILL #{} @0x{:016X}: VirtualProtect failed, GetLastError={}",
+                    i, addr, err
+                ));
+            }
+        }
+    }
+
+    log_line(&format!(
+        "[done] RTC patched=1, FILL patched={}/{}",
+        fill_ok,
+        fills.len()
+    ));
+
+    if !records.is_empty() {
+        let boxed = Box::into_raw(Box::new(records));
+        let handle = CreateThread(
+            ptr::null_mut(),
+            0,
+            Some(verify_thread),
+            boxed as *mut c_void,
+            0,
+            ptr::null_mut(),
+        );
+        if handle.is_null() {
+            log_line("[warn] cannot create verify thread");
+            drop(Box::from_raw(boxed));
+        } else {
+            CloseHandle(handle);
         }
     }
 }
@@ -195,15 +533,29 @@ fn patch() {
 
 #[no_mangle]
 pub extern "C" fn ermokie() {
-    let result = catch_unwind(AssertUnwindSafe(patch));
-    if result.is_err() {
-        unsafe {
-            MessageBoxA(
-                ptr::null_mut(),
-                b"Failed to apply patch\0".as_ptr(),
-                b"\0".as_ptr(),
-                0,
-            );
+    static CALLED: AtomicBool = AtomicBool::new(false);
+    if CALLED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+
+    unsafe {
+        init_log();
+        log_line("[ermokie] entry called (LOG build)");
+    }
+
+    let result = catch_unwind(AssertUnwindSafe(|| unsafe { apply_patch() }));
+    match result {
+        Ok(()) => unsafe { log_line("[ermokie] finished without panic") },
+        Err(e) => {
+            unsafe { log_line(&format!("[PANIC] {}", panic_message(&*e))) };
+            unsafe {
+                MessageBoxA(
+                    ptr::null_mut(),
+                    b"Failed to apply patch\0".as_ptr(),
+                    b"\0".as_ptr(),
+                    0,
+                );
+            }
         }
     }
 }
