@@ -1,3 +1,9 @@
+dllma
+in.cpp
+
+
+
+
 #include <windows.h>
 
 #include <array>
@@ -352,6 +358,24 @@ namespace
         return true;
     }
 
+    // SEH 必须放在不含任何需要展开的 C++ 对象的独立函数里，否则 MSVC 报 C2712。
+    // 本函数只操作 bool 引用，不声明 std::string / std::lock_guard / RAII 对象。
+    void TryInstallPatches(bool& hookDone, bool& resetDone)
+    {
+        __try
+        {
+            if (!hookDone)
+                hookDone = SetupHook();
+
+            if (!resetDone)
+                resetDone = SetupResetTimePatch();
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            LogException(GetExceptionCode());
+        }
+    }
+
     void ThreadLoop()
     {
         InitLogFile();
@@ -368,18 +392,7 @@ namespace
         // 两处补丁互不依赖，各自重试直到成功或超时
         for (DWORD waited = 0; waited < kTotalWaitMs && !(hookDone && resetDone); waited += kStepMs)
         {
-            __try
-            {
-                if (!hookDone)
-                    hookDone = SetupHook();
-
-                if (!resetDone)
-                    resetDone = SetupResetTimePatch();
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER)
-            {
-                LogException(GetExceptionCode());
-            }
+            TryInstallPatches(hookDone, resetDone);
 
             if (hookDone && resetDone)
                 break;
