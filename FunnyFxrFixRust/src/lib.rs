@@ -7,6 +7,7 @@
 //!     首字节改为 0xC3（ret）提前返回
 //!   - 扫描 mov eax,0xCCCCCCCC; rep stosd（7 字节 AOB），把每处 rep stosd 改为 66 90（2 字节 NOP）
 //!   - 异常时弹出 MessageBoxA("Failed to apply patch")
+//!   - 与作者 C++ 版一致：AOB2 不设命中数上限，逐处全部改写
 //!
 //! 本版本新增：
 //!   - 在 DLL 同目录写 FunnyFxrFix.log（CREATE_ALWAYS，每次启动覆盖）
@@ -389,19 +390,47 @@ unsafe extern "system" fn verify_thread(param: *mut c_void) -> u32 {
         let records = Box::from_raw(param as *mut Vec<PatchRecord>);
         Sleep(3000);
         log_line("=== delayed verify (+3s) ===");
+        let mut still = 0usize;
+        let mut reverted = 0usize;
+        let mut shown_still = 0usize;
+        let mut shown_reverted = 0usize;
         for r in records.iter() {
             let cur = slice::from_raw_parts(r.addr as *const u8, r.len);
             let ok = cur == &r.expected[..r.len];
-            log_line(&format!(
-                "  {} #{} @0x{:016X}: expected=[{}] actual=[{}] -> {}",
-                if r.label == 0 { "RTC " } else { "FILL" },
-                r.index,
-                r.addr,
-                hex_bytes(&r.expected[..r.len]),
-                hex_bytes(cur),
-                if ok { "STILL APPLIED" } else { "REVERTED!" }
-            ));
+            if ok {
+                still += 1;
+                if shown_still < 5 {
+                    shown_still += 1;
+                    log_line(&format!(
+                        "  {} #{} @0x{:016X}: expected=[{}] actual=[{}] -> STILL APPLIED",
+                        if r.label == 0 { "RTC " } else { "FILL" },
+                        r.index,
+                        r.addr,
+                        hex_bytes(&r.expected[..r.len]),
+                        hex_bytes(cur)
+                    ));
+                }
+            } else {
+                reverted += 1;
+                if shown_reverted < 20 {
+                    shown_reverted += 1;
+                    log_line(&format!(
+                        "  {} #{} @0x{:016X}: expected=[{}] actual=[{}] -> REVERTED!",
+                        if r.label == 0 { "RTC " } else { "FILL" },
+                        r.index,
+                        r.addr,
+                        hex_bytes(&r.expected[..r.len]),
+                        hex_bytes(cur)
+                    ));
+                }
+            }
         }
+        log_line(&format!(
+            "[verify] total={} STILL APPLIED={} REVERTED={}",
+            records.len(),
+            still,
+            reverted
+        ));
         log_line("=== delayed verify done ===");
     }));
     0
@@ -453,12 +482,9 @@ unsafe fn apply_patch() {
         FILL_AOB.len(),
         fills.len()
     ));
-    if fills.len() >= 512 {
-        log_line("[FAIL] FILL_AOB matches >= 512 (safety limit); aborting, NO patches applied.");
-        show_error();
-        return;
-    }
-    for (i, &a) in fills.iter().enumerate() {
+    // 作者 C++ 版与 C# 原版均无命中数上限：逐处全部改写。
+    // 实测本机 .text 命中 8406 处，日志只列前 20 条明细以免刷屏。
+    for (i, &a) in fills.iter().take(20).enumerate() {
         log_line(&format!(
             "  FILL #{} @0x{:016X} (RVA +0x{:X}, patch@0x{:016X})",
             i,
@@ -466,6 +492,9 @@ unsafe fn apply_patch() {
             a - base,
             a + 5
         ));
+    }
+    if fills.len() > 20 {
+        log_line(&format!("  ... ({} more FILL matches, omitted)", fills.len() - 20));
     }
 
     let mut records: Vec<PatchRecord> = Vec::new();
@@ -503,24 +532,29 @@ unsafe fn apply_patch() {
 
     // 补丁 2：每处 rep stosd (F3 AB) -> 66 90 (2 字节 NOP)
     let mut fill_ok = 0usize;
+    let mut fill_fail = 0usize;
     for (i, &f) in fills.iter().enumerate() {
         let addr = f + 5;
         match write_bytes_checked(addr, &[0x66, 0x90]) {
             Ok((old, before, after, restored, flushed)) => {
                 let verified = after == [0x66, 0x90];
-                log_line(&format!(
-                    "[patch] FILL #{} @0x{:016X}: old_protect=0x{:X} before=[{}] write=[66 90] after=[{}] restore={} flush={} verify={}",
-                    i,
-                    addr,
-                    old,
-                    hex_bytes(&before),
-                    hex_bytes(&after),
-                    restored,
-                    flushed,
-                    if verified { "OK" } else { "MISMATCH" }
-                ));
                 if verified {
                     fill_ok += 1;
+                } else {
+                    fill_fail += 1;
+                }
+                if i < 20 {
+                    log_line(&format!(
+                        "[patch] FILL #{} @0x{:016X}: old_protect=0x{:X} before=[{}] write=[66 90] after=[{}] restore={} flush={} verify={}",
+                        i,
+                        addr,
+                        old,
+                        hex_bytes(&before),
+                        hex_bytes(&after),
+                        restored,
+                        flushed,
+                        if verified { "OK" } else { "MISMATCH" }
+                    ));
                 }
                 records.push(PatchRecord {
                     addr,
@@ -531,18 +565,23 @@ unsafe fn apply_patch() {
                 });
             }
             Err(err) => {
+                fill_fail += 1;
                 log_line(&format!(
                     "[FAIL] FILL #{} @0x{:016X}: VirtualProtect failed, GetLastError={}",
                     i, addr, err
                 ));
             }
         }
+        if i > 0 && i % 2000 == 0 {
+            log_line(&format!("[progress] FILL {}/{} ok={} fail={}", i, fills.len(), fill_ok, fill_fail));
+        }
     }
 
     log_line(&format!(
-        "[done] RTC patched=1, FILL patched={}/{}",
+        "[done] RTC patched=1, FILL patched={}/{} failed={}",
         fill_ok,
-        fills.len()
+        fills.len(),
+        fill_fail
     ));
 
     if !records.is_empty() {
