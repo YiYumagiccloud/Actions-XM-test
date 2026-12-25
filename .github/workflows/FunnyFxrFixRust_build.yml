@@ -1,0 +1,56 @@
+name: 构建 FunnyFxrFix (Rust)
+
+on:
+  # 纯手动触发
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号（作为 Release 的 tag，例如 v1.0.0，实际发布为 <version>-fxr-rust）'
+        required: true
+        default: 'v1.0.0'
+        type: string
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    permissions:
+      contents: write
+
+    steps:
+    - name: 检出仓库
+      uses: actions/checkout@v4
+
+    - name: 安装 Rust 工具链
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: x86_64-pc-windows-msvc
+
+    - name: 编译 Rust DLL
+      shell: pwsh
+      run: |
+        cargo build --release --manifest-path FunnyFxrFixRust\Cargo.toml --target x86_64-pc-windows-msvc
+
+    - name: 准备发布文件
+      shell: pwsh
+      run: |
+        New-Item -ItemType Directory -Force output | Out-Null
+        Copy-Item FunnyFxrFixRust\target\x86_64-pc-windows-msvc\release\funny_fxr_fix.dll output\FunnyFxrFix.dll -Force
+        Get-Item output\FunnyFxrFix.dll | Select-Object Name, Length
+
+    - name: 上传构建产物（Artifact）
+      uses: actions/upload-artifact@v4
+      with:
+        name: FunnyFxrFix-Rust-DLL
+        path: output/FunnyFxrFix.dll
+
+    - name: 自动创建 Release 并上传 DLL
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: ${{ github.event.inputs.version }}-fxr-rust
+        name: FunnyFxrFix (Rust) ${{ github.event.inputs.version }}
+        files: output/FunnyFxrFix.dll
+        generate_release_notes: true
+        target_commitish: ${{ github.sha }}
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
