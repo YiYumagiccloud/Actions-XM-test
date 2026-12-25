@@ -1,9 +1,10 @@
 #include <windows.h>
 
+#include <array>
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
-#include <limits>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -15,44 +16,85 @@ namespace
     HANDLE g_logFile = INVALID_HANDLE_VALUE;
     std::mutex g_logMutex;
 
-    constexpr size_t kPatchLength = 6;
-    // 【优化】我们只需要写 34 字节的汇编，64 字节的洞就足够了，极大提升找洞成功率
-    constexpr size_t kCaveSize = 0x40; 
+    // 16 字节完整指令边界：
+    //   xorps xmm0,xmm0 (3) + comiss xmm0,[rbx+0x2470] (7) + mov [rbx+0x2374],ecx (6)
+    // 用 16 字节绝对跳转 jmp [rip+0]; <addr> 覆盖，彻底摆脱 ±2GB 代码洞穴限制。
+    constexpr size_t kPatchLength = 16;
+    constexpr size_t kCaveSize = 0x1000;
 
-    const std::vector<int> kPattern = {
-        0x89, 0x8B, 0x74, 0x23, 0x00, 0x00, 0x72
-    };
+    // 主 hook 特征码（17 字节，前 16 字节覆盖，末字节 0x72 = jb 仅作校验）
+    constexpr std::array<int, 17> kPattern = { {
+        0x0F, 0x57, 0xC0,
+        0x0F, 0x2F, 0x83, 0x70, 0x24, 0x00, 0x00,
+        0x89, 0x8B, 0x74, 0x23, 0x00, 0x00,
+        0x72
+    } };
 
-    // 取消一解二解重置电锯时间
-    const std::vector<int> kResetTimePattern = {
-        0x8B, 0x86, 0x20, 0x0E, 0x00, 0x00, 
+    // 取消一解二解重置电锯时间：偏移 +6 处为 mov [rbx+0x2470],eax（6 字节 NOP）
+    // 新版 19 字节：在原 12 字节后锚定 mov rsi,[rsp+0x30]
+    constexpr std::array<int, 19> kResetTimePattern = { {
+        0x8B, 0x86, 0x20, 0x0E, 0x00, 0x00,
+        0x89, 0x83, 0x70, 0x24, 0x00, 0x00,
+        0x48, 0x8B, 0x74, 0x24, 0x30
+    } };
+
+    // 兼容旧版/其他变体的 12 字节回退特征码
+    constexpr std::array<int, 12> kResetTimePatternFallback = { {
+        0x8B, 0x86, 0x20, 0x0E, 0x00, 0x00,
         0x89, 0x83, 0x70, 0x24, 0x00, 0x00
+    } };
+
+    // 临时提升页保护，析构时无条件恢复（避免失败分支漏还原）
+    class ScopedProtect
+    {
+    public:
+        ScopedProtect(void* address, size_t size, DWORD protect = PAGE_EXECUTE_READWRITE)
+            : m_address(address), m_size(size),
+              m_ok(VirtualProtect(address, size, protect, &m_oldProtect) != FALSE)
+        {
+        }
+
+        ~ScopedProtect()
+        {
+            if (m_ok)
+            {
+                DWORD ignored = 0;
+                VirtualProtect(m_address, m_size, m_oldProtect, &ignored);
+            }
+        }
+
+        bool ok() const { return m_ok; }
+        ScopedProtect(const ScopedProtect&) = delete;
+        ScopedProtect& operator=(const ScopedProtect&) = delete;
+
+    private:
+        void* m_address;
+        size_t m_size;
+        DWORD m_oldProtect = 0;
+        bool m_ok = false;
     };
 
-    // 初始化日志文件路径，每次启动直接覆盖旧文件（不追加）
+    // 初始化日志文件路径：无条件拼到 DLL 所在目录，避免无分隔符时截断 DLL 自身
     void InitLogFile()
     {
         wchar_t path[MAX_PATH] = {};
         GetModuleFileNameW(g_hModule, path, MAX_PATH);
         std::wstring logPath(path);
-        
-        size_t pos = logPath.find_last_of(L"\\/");
-        if (pos != std::wstring::npos)
-        {
-            logPath = logPath.substr(0, pos + 1) + L"ChainsawPhial.log";
-        }
+
+        const size_t pos = logPath.find_last_of(L"\\/");
+        logPath = (pos != std::wstring::npos ? logPath.substr(0, pos + 1) : std::wstring()) + L"ChainsawPhial.log";
 
         g_logFile = CreateFileW(
             logPath.c_str(),
             GENERIC_WRITE,
-            FILE_SHARE_READ, // 允许玩家在游戏运行时用记事本查看
+            FILE_SHARE_READ,
             nullptr,
             CREATE_ALWAYS,
             FILE_ATTRIBUTE_NORMAL,
             nullptr);
     }
 
-    // 写入日志文件
+    // 写入日志文件（UTF-8）
     void Log(const wchar_t* message)
     {
         if (!message || g_logFile == INVALID_HANDLE_VALUE)
@@ -64,7 +106,7 @@ namespace
         wchar_t line[768]{};
         const int length = swprintf_s(
             line,
-            _countof(line),
+            sizeof(line) / sizeof(line[0]),
             L"[ %02u:%02u:%02u ] %s",
             static_cast<unsigned>(now.wHour),
             static_cast<unsigned>(now.wMinute),
@@ -74,42 +116,59 @@ namespace
         if (length <= 0)
             return;
 
-        // 转换为 UTF-8 编码写入，防止乱码
-        int utf8Length = WideCharToMultiByte(CP_UTF8, 0, line, length, nullptr, 0, nullptr, nullptr);
-        if (utf8Length > 0)
-        {
-            std::vector<char> utf8Line(utf8Length);
-            WideCharToMultiByte(CP_UTF8, 0, line, length, utf8Line.data(), utf8Length, nullptr, nullptr);
+        const int utf8Length = WideCharToMultiByte(CP_UTF8, 0, line, length, nullptr, 0, nullptr, nullptr);
+        if (utf8Length <= 0)
+            return;
 
-            std::lock_guard<std::mutex> lock(g_logMutex);
-            DWORD written = 0;
-            WriteFile(g_logFile, utf8Line.data(), utf8Length, &written, nullptr);
-        }
+        std::vector<char> utf8Line(static_cast<size_t>(utf8Length));
+        WideCharToMultiByte(CP_UTF8, 0, line, length, utf8Line.data(), utf8Length, nullptr, nullptr);
+
+        std::lock_guard<std::mutex> lock(g_logMutex);
+        if (g_logFile == INVALID_HANDLE_VALUE)
+            return;
+        DWORD written = 0;
+        WriteFile(g_logFile, utf8Line.data(), static_cast<DWORD>(utf8Line.size()), &written, nullptr);
     }
 
-    // 采用极速的 memchr 扫描特征码
-    uintptr_t ScanPattern(
-        const char* moduleName,
-        const std::vector<int>& pattern)
+    void LogException(DWORD code)
     {
-        if (pattern.empty()) return 0;
+        wchar_t msg[128];
+        swprintf_s(msg, L"[Chainsaw Phial] SEH exception 0x%08X, retrying...\r\n", code);
+        Log(msg);
+    }
 
-        HMODULE module = GetModuleHandleA(moduleName);
-        if (!module) return 0;
+    // 在指定模块 .text 段扫描特征码；-1 为通配。返回首个命中地址，0 表示未找到。
+    // outMatches 可选：返回总命中数，便于发现特征码不唯一。
+    uintptr_t ScanPattern(
+        const int* pattern,
+        size_t patternLen,
+        HMODULE module = nullptr,
+        size_t* outMatches = nullptr)
+    {
+        if (outMatches)
+            *outMatches = 0;
+        if (!pattern || patternLen == 0)
+            return 0;
+
+        // 主模块比写死进程名更抗加载器差异
+        if (!module)
+            module = GetModuleHandleW(nullptr);
+        if (!module)
+            return 0;
 
         const uintptr_t moduleBase = reinterpret_cast<uintptr_t>(module);
         const auto* dosHeader = reinterpret_cast<const IMAGE_DOS_HEADER*>(moduleBase);
-
         if (dosHeader->e_magic != IMAGE_DOS_SIGNATURE || dosHeader->e_lfanew <= 0)
             return 0;
 
         const auto* ntHeaders = reinterpret_cast<const IMAGE_NT_HEADERS*>(
             moduleBase + static_cast<uintptr_t>(dosHeader->e_lfanew));
-
         if (ntHeaders->Signature != IMAGE_NT_SIGNATURE)
             return 0;
 
         const auto* sections = IMAGE_FIRST_SECTION(ntHeaders);
+        uintptr_t firstHit = 0;
+        size_t matches = 0;
 
         for (WORD i = 0; i < ntHeaders->FileHeader.NumberOfSections; ++i)
         {
@@ -118,21 +177,21 @@ namespace
                 continue;
 
             const size_t textSize = static_cast<size_t>(section.Misc.VirtualSize);
-            if (textSize < pattern.size())
-                return 0;
+            if (textSize < patternLen)
+                continue;
 
             const uint8_t* text = reinterpret_cast<const uint8_t*>(moduleBase + section.VirtualAddress);
-            const uint8_t* textEnd = text + textSize - pattern.size() + 1;
-
+            const uint8_t* textEnd = text + textSize - patternLen + 1;
             const uint8_t firstByte = static_cast<uint8_t>(pattern[0]);
 
             for (const uint8_t* q = text; q < textEnd; )
             {
                 q = static_cast<const uint8_t*>(std::memchr(q, firstByte, static_cast<size_t>(textEnd - q)));
-                if (!q) break;
+                if (!q)
+                    break;
 
                 bool found = true;
-                for (size_t j = 1; j < pattern.size(); ++j)
+                for (size_t j = 1; j < patternLen; ++j)
                 {
                     if (pattern[j] != -1 && q[j] != static_cast<uint8_t>(pattern[j]))
                     {
@@ -143,227 +202,153 @@ namespace
 
                 if (found)
                 {
-                    return reinterpret_cast<uintptr_t>(q);
+                    ++matches;
+                    if (!firstHit)
+                        firstHit = reinterpret_cast<uintptr_t>(q);
                 }
                 ++q;
             }
-            return 0;
+            break;
         }
-        return 0;
+
+        if (outMatches)
+            *outMatches = matches;
+        return firstHit;
     }
 
-    // 终极保底版：双向 VirtualAlloc + 极限 .text 挖洞
-    uintptr_t AllocNear(uintptr_t target, size_t size)
+    // 在 target 处写入 x64 绝对跳转：jmp qword ptr [rip+0]; <8 字节 dest 地址>，补齐至 16 字节
+    bool WriteAbsJmp(uintptr_t target, uintptr_t dest)
     {
-        SYSTEM_INFO si;
-        GetSystemInfo(&si);
-        const uintptr_t granularity = si.dwAllocationGranularity;
+        uint8_t patch[kPatchLength] = {
+            0xFF, 0x25, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x90, 0x90
+        };
 
-        const uintptr_t maxDistance = 0x7FFF0000ULL;
-        const uintptr_t lowerBound = target > maxDistance ? target - maxDistance : granularity;
-        const uintptr_t upperBound = target + maxDistance;
+        const uint64_t destAddr = static_cast<uint64_t>(dest);
+        std::memcpy(&patch[6], &destAddr, sizeof(destAddr));
 
-        // 1. VirtualAlloc 向下搜索
-        uintptr_t addr = target & ~(granularity - 1);
-        while (addr > lowerBound)
+        uint8_t backup[kPatchLength];
+        std::memcpy(backup, reinterpret_cast<const void*>(target), sizeof(backup));
+
         {
-            MEMORY_BASIC_INFORMATION mbi{};
-            if (VirtualQuery(reinterpret_cast<LPCVOID>(addr), &mbi, sizeof(mbi)) == 0) break;
-            uintptr_t regionBase = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
-            
-            if (mbi.State == MEM_FREE)
+            ScopedProtect prot(reinterpret_cast<void*>(target), sizeof(patch));
+            if (!prot.ok())
             {
-                uintptr_t regionEnd = regionBase + mbi.RegionSize;
-                uintptr_t allocAddr = (regionEnd - size) & ~(granularity - 1);
-                while (allocAddr >= regionBase && allocAddr >= lowerBound)
-                {
-                    void* memory = VirtualAlloc(reinterpret_cast<void*>(allocAddr), size, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
-                    if (memory) return reinterpret_cast<uintptr_t>(memory);
-                    if (allocAddr < granularity) break;
-                    allocAddr -= granularity;
-                }
+                Log(L"[Chainsaw Phial] VirtualProtect failed at hook target.\r\n");
+                return false;
             }
-            if (regionBase >= granularity && regionBase - granularity > lowerBound)
-                addr = regionBase - granularity;
-            else break;
+            std::memcpy(reinterpret_cast<void*>(target), patch, sizeof(patch));
         }
 
-        // 2. VirtualAlloc 向上搜索
-        addr = (target & ~(granularity - 1)) + granularity;
-        while (addr < upperBound)
+        // 写回校验：不一致则回滚原字节
+        if (std::memcmp(reinterpret_cast<const void*>(target), patch, sizeof(patch)) != 0)
         {
-            MEMORY_BASIC_INFORMATION mbi{};
-            if (VirtualQuery(reinterpret_cast<LPCVOID>(addr), &mbi, sizeof(mbi)) == 0) break;
-            uintptr_t regionBase = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
-            uintptr_t regionEnd = regionBase + mbi.RegionSize;
-
-            if (mbi.State == MEM_FREE)
-            {
-                uintptr_t allocAddr = regionBase;
-                if (allocAddr < addr) allocAddr = addr;
-                allocAddr = (allocAddr + granularity - 1) & ~(granularity - 1);
-
-                while (allocAddr + size <= regionEnd && allocAddr < upperBound)
-                {
-                    void* memory = VirtualAlloc(reinterpret_cast<void*>(allocAddr), size, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
-                    if (memory) return reinterpret_cast<uintptr_t>(memory);
-                    allocAddr += granularity;
-                }
-            }
-            if (regionEnd < upperBound && regionEnd > addr)
-                addr = regionEnd;
-            else break;
+            ScopedProtect prot(reinterpret_cast<void*>(target), sizeof(patch));
+            if (prot.ok())
+                std::memcpy(reinterpret_cast<void*>(target), backup, sizeof(backup));
+            Log(L"[Chainsaw Phial] Patch verification failed, rolled back.\r\n");
+            return false;
         }
 
-        // 3. 终极保底：直接在游戏 .text 段寻找连续的填充字节
-        HMODULE module = GetModuleHandleA("MonsterHunterWorld.exe");
-        if (!module) return 0;
-
-        const uintptr_t moduleBase = reinterpret_cast<uintptr_t>(module);
-        const auto* dosHeader = reinterpret_cast<const IMAGE_DOS_HEADER*>(moduleBase);
-        const auto* ntHeaders = reinterpret_cast<const IMAGE_NT_HEADERS*>(moduleBase + dosHeader->e_lfanew);
-        const auto* sections = IMAGE_FIRST_SECTION(ntHeaders);
-
-        for (WORD i = 0; i < ntHeaders->FileHeader.NumberOfSections; ++i)
-        {
-            if (std::memcmp(sections[i].Name, ".text", 5) != 0) continue;
-
-            const uintptr_t textBase = moduleBase + sections[i].VirtualAddress;
-            const size_t textSize = sections[i].Misc.VirtualSize;
-            const uint8_t* text = reinterpret_cast<const uint8_t*>(textBase);
-
-            // 遍历寻找填充区（0xCC, 0x00, 0x90）
-            for (size_t offset = 0; offset <= textSize - size; offset += 4) 
-            {
-                const uint8_t firstByte = text[offset];
-                if (firstByte != 0xCC && firstByte != 0x00 && firstByte != 0x90) continue;
-
-                bool isPadding = true;
-                for (size_t j = 1; j < size; ++j)
-                {
-                    if (text[offset + j] != firstByte)
-                    {
-                        isPadding = false;
-                        break;
-                    }
-                }
-
-                if (isPadding)
-                {
-                    uintptr_t candidate = textBase + offset;
-                    int64_t dist = static_cast<int64_t>(candidate) - static_cast<int64_t>(target);
-                    if (dist >= INT32_MIN && dist <= INT32_MAX)
-                    {
-                        DWORD oldProtect;
-                        if (VirtualProtect(reinterpret_cast<void*>(candidate), size, PAGE_EXECUTE_READWRITE, &oldProtect))
-                        {
-                            std::memset(reinterpret_cast<void*>(candidate), 0x90, size);
-                            
-                            wchar_t msg[128];
-                            swprintf_s(msg, L"[Chainsaw Phial] Found Code Cave in .text at: 0x%p\r\n", reinterpret_cast<void*>(candidate));
-                            Log(msg);
-                            
-                            return candidate;
-                        }
-                    }
-                }
-            }
-        }
-        return 0;
-    }
-
-    bool FitsRel32(int64_t displacement)
-    {
-        return displacement >= (std::numeric_limits<int32_t>::min)() &&
-               displacement <= (std::numeric_limits<int32_t>::max)();
+        FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<LPCVOID>(target), sizeof(patch));
+        return true;
     }
 
     bool SetupHook()
     {
-        const uintptr_t scanAddr = ScanPattern("MonsterHunterWorld.exe", kPattern);
-        if (!scanAddr) return false;
+        size_t matches = 0;
+        const uintptr_t scanAddr = ScanPattern(kPattern.data(), kPattern.size(), nullptr, &matches);
+        if (!scanAddr)
+        {
+            Log(L"[Chainsaw Phial] AOB1 not found.\r\n");
+            return false;
+        }
+        if (matches > 1)
+        {
+            wchar_t msg[128];
+            swprintf_s(msg, L"[Chainsaw Phial] Warning: AOB1 matched %zu times, using first.\r\n", matches);
+            Log(msg);
+        }
 
-        const uintptr_t returnAddr = scanAddr + kPatchLength;
-        const uintptr_t caveAddr = AllocNear(scanAddr, kCaveSize);
+        // 任意地址均可，无需寻找 ±2GB 内的代码洞穴
+        void* cave = VirtualAlloc(nullptr, kCaveSize, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+        if (!cave)
+        {
+            Log(L"[Chainsaw Phial] VirtualAlloc for cave failed.\r\n");
+            return false;
+        }
 
-        if (!caveAddr) return false;
-
+        // 逐字节保留原有 cave 语义，末尾 8 字节填 returnAddr (= scanAddr + 16，即 jb)
         uint8_t code[] = {
-            0xF3, 0x0F, 0x10, 0x8B, 0x70, 0x24, 0x00, 0x00,
-            0x0F, 0x57, 0xD2,
-            0x0F, 0x2F, 0xCA,
-            0x77, 0x06,
-            0x89, 0x8B, 0x74, 0x23, 0x00, 0x00,
-            0x0F, 0x2F, 0x83, 0x70, 0x24, 0x00, 0x00,
-            0xE9, 0x00, 0x00, 0x00, 0x00
+            0x0F, 0x57, 0xC0,                       // xorps xmm0,xmm0          （重放原指令）
+            0x0F, 0x2F, 0x83, 0x70, 0x24, 0x00, 0x00, // comiss xmm0,[rbx+0x2470] （重放原指令，EFLAGS）
+            0xF3, 0x0F, 0x10, 0x8B, 0x70, 0x24, 0x00, 0x00, // movss xmm1,[rbx+0x2470]
+            0x0F, 0x57, 0xD2,                       // xorps xmm2,xmm2
+            0x0F, 0x2F, 0xCA,                       // comiss xmm1,xmm2
+            0x77, 0x06,                             // ja +6（[rbx+0x2470] > 0 则跳过写入）
+            0x89, 0x8B, 0x74, 0x23, 0x00, 0x00,     // mov [rbx+0x2374],ecx
+            0x0F, 0x57, 0xC0,                       // xorps xmm0,xmm0          （恢复 EFLAGS 给返回后的 jb）
+            0x0F, 0x2F, 0x83, 0x70, 0x24, 0x00, 0x00, // comiss xmm0,[rbx+0x2470]
+            0xFF, 0x25, 0x00, 0x00, 0x00, 0x00,     // jmp qword ptr [rip+0]
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 // returnAddr
         };
+        static_assert(sizeof(code) == 56, "Unexpected cave code size");
 
-        static_assert(sizeof(code) == 34, "Unexpected Code Cave size");
+        const uint64_t returnAddr = static_cast<uint64_t>(scanAddr + kPatchLength);
+        std::memcpy(&code[sizeof(code) - 8], &returnAddr, sizeof(returnAddr));
 
-        const int64_t returnJump = static_cast<int64_t>(returnAddr) - static_cast<int64_t>(caveAddr + sizeof(code));
-        if (!FitsRel32(returnJump))
+        std::memcpy(cave, code, sizeof(code));
+        FlushInstructionCache(GetCurrentProcess(), cave, sizeof(code));
+
+        if (!WriteAbsJmp(scanAddr, reinterpret_cast<uintptr_t>(cave)))
         {
-            VirtualFree(reinterpret_cast<void*>(caveAddr), 0, MEM_RELEASE);
+            VirtualFree(cave, 0, MEM_RELEASE);
             return false;
         }
 
-        const int32_t returnDisplacement = static_cast<int32_t>(returnJump);
-        std::memcpy(&code[sizeof(code) - sizeof(returnDisplacement)], &returnDisplacement, sizeof(returnDisplacement));
-
-        const int64_t patchJump = static_cast<int64_t>(caveAddr) - static_cast<int64_t>(scanAddr + 5);
-        if (!FitsRel32(patchJump))
-        {
-            VirtualFree(reinterpret_cast<void*>(caveAddr), 0, MEM_RELEASE);
-            return false;
-        }
-
-        const int32_t patchDisplacement = static_cast<int32_t>(patchJump);
-
-        std::memcpy(reinterpret_cast<void*>(caveAddr), code, sizeof(code));
-        FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<LPCVOID>(caveAddr), sizeof(code));
-
-        uint8_t jmpPatch[kPatchLength] = { 0xE9, 0x00, 0x00, 0x00, 0x00, 0x90 };
-        std::memcpy(&jmpPatch[1], &patchDisplacement, sizeof(patchDisplacement));
-
-        DWORD oldProtect = 0;
-        if (!VirtualProtect(reinterpret_cast<void*>(scanAddr), kPatchLength, PAGE_EXECUTE_READWRITE, &oldProtect))
-        {
-            VirtualFree(reinterpret_cast<void*>(caveAddr), 0, MEM_RELEASE);
-            return false;
-        }
-
-        std::memcpy(reinterpret_cast<void*>(scanAddr), jmpPatch, sizeof(jmpPatch));
-        FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<LPCVOID>(scanAddr), kPatchLength);
-
-        DWORD ignoredProtect = 0;
-        VirtualProtect(reinterpret_cast<void*>(scanAddr), kPatchLength, oldProtect, &ignoredProtect);
-
+        wchar_t msg[256];
+        swprintf_s(msg,
+            L"[Chainsaw Phial] 16-byte abs jmp at %p -> cave %p, return %p\r\n",
+            reinterpret_cast<void*>(scanAddr), cave, reinterpret_cast<void*>(scanAddr + kPatchLength));
+        Log(msg);
         return true;
     }
 
-    // 取消一解二解重置电锯时间
+    // 取消一解二解重置电锯时间（NOP 6 字节 mov [rbx+0x2470],eax）
     bool SetupResetTimePatch()
     {
-        const uintptr_t baseAddr = ScanPattern("MonsterHunterWorld.exe", kResetTimePattern);
-        if (!baseAddr) return false;
+        uintptr_t baseAddr = ScanPattern(kResetTimePattern.data(), kResetTimePattern.size());
+        size_t patchOffset = 6;
 
-        const uintptr_t scanAddr = baseAddr + 6;
-
-        DWORD oldProtect = 0;
-        if (!VirtualProtect(reinterpret_cast<void*>(scanAddr), 6, PAGE_EXECUTE_READWRITE, &oldProtect))
+        if (!baseAddr)
+        {
+            baseAddr = ScanPattern(kResetTimePatternFallback.data(), kResetTimePatternFallback.size());
+            patchOffset = 6;
+        }
+        if (!baseAddr)
+        {
+            Log(L"[Chainsaw Phial] AOB2 not found (both variants).\r\n");
             return false;
+        }
 
-        const uint8_t nops[6] = { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 };
-        std::memcpy(reinterpret_cast<void*>(scanAddr), nops, sizeof(nops));
-        FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<LPCVOID>(scanAddr), sizeof(nops));
+        const uintptr_t target = baseAddr + patchOffset;
+        {
+            ScopedProtect prot(reinterpret_cast<void*>(target), 6);
+            if (!prot.ok())
+            {
+                Log(L"[Chainsaw Phial] VirtualProtect failed at reset timer.\r\n");
+                return false;
+            }
+            constexpr uint8_t nops[6] = { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 };
+            std::memcpy(reinterpret_cast<void*>(target), nops, sizeof(nops));
+        }
 
-        DWORD ignoredProtect = 0;
-        VirtualProtect(reinterpret_cast<void*>(scanAddr), 6, oldProtect, &ignoredProtect);
+        FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<LPCVOID>(target), 6);
 
-        wchar_t debugMsg[128];
-        swprintf_s(debugMsg, L"[Chainsaw Phial] Reset timer patched at: 0x%p\r\n", reinterpret_cast<void*>(scanAddr));
-        Log(debugMsg);
-
+        wchar_t msg[128];
+        swprintf_s(msg, L"[Chainsaw Phial] Reset timer patched at: %p\r\n", reinterpret_cast<void*>(target));
+        Log(msg);
         return true;
     }
 
@@ -372,59 +357,47 @@ namespace
         InitLogFile();
 
         Log(L"[Chainsaw Phial] DLL loaded; worker thread started.\r\n");
-        Log(L"[Chainsaw Phial] Waiting 10 seconds for game initialization...\r\n");
+        Log(L"[Chainsaw Phial] Scanning for AOB and installing patches...\r\n");
 
-        Sleep(10000);
-
-        Log(L"[Chainsaw Phial] Scanning for AOB and installing hooks...\r\n");
-
-        constexpr int kMaxAttempts = 30;
-        constexpr DWORD kRetryInterval = 2000;
+        constexpr DWORD kTotalWaitMs = 60000;
+        constexpr DWORD kStepMs = 500;
 
         bool hookDone = false;
         bool resetDone = false;
 
-        for (int i = 0; i < kMaxAttempts; ++i)
+        // 两处补丁互不依赖，各自重试直到成功或超时
+        for (DWORD waited = 0; waited < kTotalWaitMs && !(hookDone && resetDone); waited += kStepMs)
         {
             __try
             {
                 if (!hookDone)
-                {
-                    if (SetupHook())
-                    {
-                        hookDone = true;
-                        Log(L"[Chainsaw Phial] Hook installed; memory patch applied successfully.\r\n");
-                    }
-                }
+                    hookDone = SetupHook();
 
-                if (hookDone && !resetDone)
-                {
-                    if (SetupResetTimePatch())
-                    {
-                        resetDone = true;
-                        Log(L"[Chainsaw Phial] Reset timer patch applied successfully.\r\n");
-                    }
-                }
+                if (!resetDone)
+                    resetDone = SetupResetTimePatch();
             }
             __except (EXCEPTION_EXECUTE_HANDLER)
             {
-                // Silent retry
+                LogException(GetExceptionCode());
             }
 
             if (hookDone && resetDone)
-                return;
+                break;
 
-            if (i + 1 < kMaxAttempts)
-                Sleep(kRetryInterval);
+            Sleep(kStepMs);
         }
 
-        if (!hookDone)
+        if (hookDone && resetDone)
+            Log(L"[Chainsaw Phial] All patches applied successfully.\r\n");
+        else
+            Log(L"[Chainsaw Phial] Some patches failed; remaining vanilla behavior.\r\n");
+
+        // 在工作线程内关闭日志，避免 DllMain DETACH 与 WriteFile 竞态
+        if (g_logFile != INVALID_HANDLE_VALUE)
         {
-            Log(L"[Chainsaw Phial] Hook installation failed after 30 attempts. Falling back to vanilla behavior (NO patches applied).\r\n");
-        }
-        else if (!resetDone)
-        {
-            Log(L"[Chainsaw Phial] Reset timer patch failed after 30 attempts.\r\n");
+            std::lock_guard<std::mutex> lock(g_logMutex);
+            CloseHandle(g_logFile);
+            g_logFile = INVALID_HANDLE_VALUE;
         }
 
         g_started.store(false, std::memory_order_release);
@@ -434,7 +407,6 @@ namespace
 __declspec(dllexport) bool Load()
 {
     bool expected = false;
-
     if (!g_started.compare_exchange_strong(
             expected,
             true,
@@ -476,14 +448,6 @@ BOOL APIENTRY DllMain(
         DisableThreadLibraryCalls(hModule);
         Load();
     }
-    else if (reason == DLL_PROCESS_DETACH)
-    {
-        if (g_logFile != INVALID_HANDLE_VALUE)
-        {
-            CloseHandle(g_logFile);
-            g_logFile = INVALID_HANDLE_VALUE;
-        }
-    }
-
+    // 日志句柄由工作线程自行关闭，DETACH 不触碰，避免 loader lock 下的竞态
     return TRUE;
 }
