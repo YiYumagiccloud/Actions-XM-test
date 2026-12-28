@@ -1,0 +1,23 @@
+# ERSF (Elden Ring Simply Fast): makes slow parts of the game's engine fast. Every setting is one repair.
+# Put this file next to ERSF.dll (in mods\ when loaded by EldenRingModLoader).
+
+[Frames]
+# The game's own ("game"), as the display ("display"), or a number from 40 to 500.
+Limit = "display"
+
+[Engine]
+FastLocks = true
+GpuMemory = true
+Effects = true
+LightSettings = true
+WorldShifts = true
+ShadowWalls = true
+ShadowCopies = true
+ShelterMap = true
+Grass = true
+Files = true
+Loading = true
+Uploads = true
+RayMaterials = true
+Devices = true
+Priority = true

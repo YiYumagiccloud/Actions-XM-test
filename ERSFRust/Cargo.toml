@@ -1,0 +1,54 @@
+[workspace]
+resolver = "3"
+members = ["common", "core"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+elden-common = { path = "common" }
+ersf-core = { path = "core" }
+eldenring = { git = "https://github.com/vswarte/fromsoftware-rs", rev = "57023153d786c4b13fe95d9170e6dcd9d35093ea" }
+fromsoftware-shared = { git = "https://github.com/vswarte/fromsoftware-rs", rev = "57023153d786c4b13fe95d9170e6dcd9d35093ea" }
+iced-x86 = { version = "1.22", default-features = false, features = ["std", "decoder", "encoder", "block_encoder", "instr_info", "code_asm"] }
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+windows = "0.61"
+
+[package]
+name = "ERSF"
+description = "Elden Ring DLL mod: a smoother game, by making the slow parts of its engine fast (EldenRingModLoader compatible)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "ERSF"
+crate-type = ["cdylib"]
+
+[features]
+rig = []
+
+[dependencies]
+elden-common.workspace = true
+ersf-core.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+opt-level = 2
+panic = "unwind"
