@@ -42,7 +42,7 @@ pub fn init(dll_dir: &Path) {
     let _ = STATE.get_or_init(|| {
         let config = Config::load(dll_dir);
         logger::init(&config.log_path, config.logging);
-        let twins = twins::load_twins();
+        let twins = twins::load_twins(&config, dll_dir);
         logger::log(&format!(
             "[gtao-rs] init: enabled={} match_by_length={} verify_ao_signature={} variants={}",
             config.enabled,

@@ -2,7 +2,7 @@
 //! except D3D12CreateDevice where we install the GTAO PSO vtable hook.
 
 use std::ffi::{c_void, CStr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
@@ -27,8 +27,34 @@ pub extern "system" fn DllMain(hinst: *mut c_void, reason: u32, _reserved: *mut 
     1
 }
 
+/// Optional ReShade compatibility: load an extra DLL from our own directory
+/// before the system d3d12.dll, so ReShade's D3D12CreateDevice / device-proxy
+/// hooks are already installed when we install our vtable hook. This keeps the
+/// load order deterministic instead of relying on which proxy loads first.
+fn preload_compat_dll(dir: &Path) {
+    let Some(name) = crate::config::early_preload(dir) else {
+        return;
+    };
+    // Accept only a plain file name (no path separators) to avoid loading arbitrary paths.
+    if !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-')) {
+        return;
+    }
+    let full = dir.join(&name);
+    let wide: Vec<u16> = full.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+    let handle = unsafe { LoadLibraryW(wide.as_ptr()) };
+    crate::logger::log(&format!(
+        "[gtao-rs] preload '{}' -> {}",
+        name,
+        if handle.is_null() { "FAILED" } else { "OK" }
+    ));
+}
+
 fn sys_d3d12() -> *mut c_void {
     (*SYS_D3D12.get_or_init(|| {
+        let dir = dll_dir();
+        // Initialize config/logger first so the preload step is visible in gtao_rust.log.
+        hook::init(&dir);
+        preload_compat_dll(&dir);
         let path: [u16; 30] = [
             b'C' as u16, b':' as u16, b'\\' as u16, b'W' as u16, b'i' as u16, b'n' as u16,
             b'd' as u16, b'o' as u16, b'w' as u16, b's' as u16, b'\\' as u16, b'S' as u16,
