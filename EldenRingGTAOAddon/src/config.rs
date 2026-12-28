@@ -33,18 +33,6 @@ pub struct Config {
     pub shadow_depth_bias_scale: f32,
     /// 阴影投射体剔除模式：-1 = 不修改，0 = none，1 = front，2 = back。
     pub shadow_caster_cull: i32,
-    /// POM 视差材质实验（固定参数、固定材质表；默认开启用于验证，不可行会整体移除）。
-    pub pom_enabled: bool,
-    pub pom_depth: f32,
-    pub pom_anchor: f32,
-    pub pom_max_steps: u32,
-    pub pom_min_steps: u32,
-    pub pom_fade_start: f32,
-    pub pom_fade_end: f32,
-    pub pom_tex_w: f32,
-    pub pom_tex_h: f32,
-    /// 可选材质名过滤（逗号分隔；留空表示全部 400 个 POM 变体）。
-    pub pom_materials: Option<String>,
 }
 
 /// 画质档位预设（与中文面板下拉对应）。
@@ -75,19 +63,6 @@ const SHADOW_KEYS: &[&str] = &[
     "shadowcastercull",
 ];
 
-const POM_KEYS: &[&str] = &[
-    "enabled",
-    "depth",
-    "anchor",
-    "maxsteps",
-    "minsteps",
-    "fadestart",
-    "fadeend",
-    "texwidth",
-    "texheight",
-    "materials",
-];
-
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -104,16 +79,6 @@ impl Default for Config {
             shadow_depth32: false,
             shadow_depth_bias_scale: 1.0,
             shadow_caster_cull: -1,
-            pom_enabled: true,
-            pom_depth: 0.035,
-            pom_anchor: 0.5,
-            pom_max_steps: 20,
-            pom_min_steps: 8,
-            pom_fade_start: 8.0,
-            pom_fade_end: 16.0,
-            pom_tex_w: 1024.0,
-            pom_tex_h: 1024.0,
-            pom_materials: None,
         }
     }
 }
@@ -184,64 +149,6 @@ fn parse_ini(dll_dir: &Path, cfg: &mut Config) {
                         cfg.shadow_caster_cull = v.clamp(-1, 2);
                     }
                 }
-                ("pom", "enabled") => cfg.pom_enabled = flag,
-                ("pom", "depth") => {
-                    if let Ok(v) = value.parse::<f32>() {
-                        if v.is_finite() {
-                            cfg.pom_depth = v.clamp(0.0, 1.0);
-                        }
-                    }
-                }
-                ("pom", "anchor") => {
-                    if let Ok(v) = value.parse::<f32>() {
-                        if v.is_finite() {
-                            cfg.pom_anchor = v.clamp(0.0, 1.0);
-                        }
-                    }
-                }
-                ("pom", "maxsteps") => {
-                    if let Ok(v) = value.parse::<u32>() {
-                        cfg.pom_max_steps = v.clamp(4, 32);
-                    }
-                }
-                ("pom", "minsteps") => {
-                    if let Ok(v) = value.parse::<u32>() {
-                        cfg.pom_min_steps = v.clamp(4, 32);
-                    }
-                }
-                ("pom", "fadestart") => {
-                    if let Ok(v) = value.parse::<f32>() {
-                        if v.is_finite() {
-                            cfg.pom_fade_start = v.clamp(0.0, 64.0);
-                        }
-                    }
-                }
-                ("pom", "fadeend") => {
-                    if let Ok(v) = value.parse::<f32>() {
-                        if v.is_finite() {
-                            cfg.pom_fade_end = v.clamp(0.0, 64.0);
-                        }
-                    }
-                }
-                ("pom", "texwidth") => {
-                    if let Ok(v) = value.parse::<f32>() {
-                        if v.is_finite() {
-                            cfg.pom_tex_w = v.clamp(1.0, 16384.0);
-                        }
-                    }
-                }
-                ("pom", "texheight") => {
-                    if let Ok(v) = value.parse::<f32>() {
-                        if v.is_finite() {
-                            cfg.pom_tex_h = v.clamp(1.0, 16384.0);
-                        }
-                    }
-                }
-                ("pom", "materials") => {
-                    if !value.is_empty() {
-                        cfg.pom_materials = Some(value.to_string());
-                    }
-                }
                 _ => {}
             }
         }
@@ -262,7 +169,6 @@ impl Config {
         let existing = fs::read_to_string(&path).unwrap_or_default();
         let out = rewrite_section(&existing, "gtao", &self.gtao_keys(profile), GTAO_KEYS);
         let out = rewrite_section(&out, "shadow", &self.shadow_keys(), SHADOW_KEYS);
-        let out = rewrite_section(&out, "pom", &self.pom_keys(), POM_KEYS);
         fs::write(&path, out)
     }
 
@@ -288,22 +194,6 @@ impl Config {
         format!(
             "ShadowDepth32={}\nShadowDepthBiasScale={:.2}\nShadowCasterCull={}\n",
             self.shadow_depth32, self.shadow_depth_bias_scale, self.shadow_caster_cull
-        )
-    }
-
-    fn pom_keys(&self) -> String {
-        format!(
-            "Enabled={}\nDepth={:.5}\nAnchor={:.5}\nMaxSteps={}\nMinSteps={}\nFadeStart={:.5}\nFadeEnd={:.5}\nTexWidth={:.0}\nTexHeight={:.0}\nMaterials={}\n",
-            self.pom_enabled,
-            self.pom_depth,
-            self.pom_anchor,
-            self.pom_max_steps,
-            self.pom_min_steps,
-            self.pom_fade_start,
-            self.pom_fade_end,
-            self.pom_tex_w,
-            self.pom_tex_h,
-            self.pom_materials.as_deref().unwrap_or("")
         )
     }
 }

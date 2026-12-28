@@ -20,8 +20,6 @@ pub struct RuntimeSettings {
     pub profile: AtomicI32,
     /// 高光截断移除（RemoveGlossClamp）。
     pub gloss: AtomicBool,
-    /// POM 视差材质（启动时读取，修改后重启生效）。
-    pub pom: AtomicBool,
 }
 
 #[derive(Default)]
@@ -111,7 +109,6 @@ impl Runtime {
                 logging: AtomicBool::new(cfg.logging),
                 profile: AtomicI32::new(profile),
                 gloss: AtomicBool::new(cfg.remove_gloss_clamp),
-                pom: AtomicBool::new(cfg.pom_enabled),
             },
             stats: Mutex::new(Stats::default()),
         }
@@ -148,7 +145,6 @@ impl Runtime {
         cfg.shadow_depth_bias_scale =
             shadow::BIAS_PERCENT.load(Ordering::Relaxed) as f32 / 100.0;
         cfg.shadow_caster_cull = shadow::CASTER_CULL.load(Ordering::Relaxed);
-        cfg.pom_enabled = self.settings.pom.load(Ordering::Relaxed);
         cfg
     }
 
