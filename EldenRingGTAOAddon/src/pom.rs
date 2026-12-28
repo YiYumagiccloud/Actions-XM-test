@@ -8,7 +8,7 @@
 //!   3. `bind_descriptor_tables` / `push_descriptors`：偷看游戏绑定的
 //!      `b8 space0` 场景常量缓冲（invViewProj / 相机位置 / 屏幕倒数尺寸），
 //!      把它的描述符拷进我们自己分配的描述符表；
-//!   4. 每个 POM 绘制前用 `bind_descriptor_tables2` 绑定这两张表。
+//!   4. 每个 POM 绘制前用 `bind_descriptor_tables` 绑定这两张表（ReShade 6.1–6.4）。
 //!
 //! 这是为「先验证 addon 形态下行不行」而做的最小实现：材质与参数固定，
 //! 不包含 Material Studio 的逐材质调参、高度图烘焙和 UI 交互。
@@ -38,7 +38,6 @@ pub const EVENT_PUSH_DESCRIPTORS: u32 = 47;
 pub const EVENT_BIND_DESCRIPTOR_TABLES: u32 = 48;
 pub const EVENT_DRAW: u32 = 52;
 pub const EVENT_DRAW_INDEXED: u32 = 53;
-pub const EVENT_PRESENT: u32 = 74;
 
 // ---- ReShade 接口虚表槽位（api_object 3 个 + 基类） ----
 // device  : api_object(3) 之后按 reshade_api_device.hpp 声明顺序
@@ -49,8 +48,11 @@ const DEV_VT_UNMAP_BUFFER_REGION: usize = 3 + 13;
 const DEV_VT_ALLOCATE_DESCRIPTOR_TABLES: usize = 3 + 22;
 const DEV_VT_COPY_DESCRIPTOR_TABLES: usize = 3 + 25;
 const DEV_VT_UPDATE_DESCRIPTOR_TABLES: usize = 3 + 26;
-// command_list : api_object(3) + device_object::get_device(1) 之后按声明顺序
-const CMD_VT_BIND_DESCRIPTOR_TABLES2: usize = 4 + 43;
+// command_list : api_object(3) + device_object::get_device(1) 之后按 6.1–6.4 头文件顺序
+// （barrier, begin_render_pass, end_render_pass, bind_render_targets_and_depth_stencil,
+//  bind_pipeline, bind_pipeline_states, bind_viewports, bind_scissor_rects, push_constants,
+//  push_descriptors, bind_descriptor_tables, ...）
+const CMD_VT_BIND_DESCRIPTOR_TABLES: usize = 4 + 10;
 
 const SHADER_STAGE_PIXEL: u32 = 0x10;
 const DESC_TYPE_CONSTANT_BUFFER: u32 = 6;
@@ -171,10 +173,10 @@ struct PomState {
     bound: HashMap<u64, u64>,
     scene_source: SceneSource,
     scene_applied: SceneSource,
-    last_scene_frame: u64,
     logged_ps: HashSet<u32>,
     unmatched_logs: u32,
     layout_logs: u32,
+    init_logs: u32,
 }
 
 impl PomState {
@@ -188,10 +190,10 @@ impl PomState {
             bound: HashMap::new(),
             scene_source: SceneSource::None,
             scene_applied: SceneSource::None,
-            last_scene_frame: u64::MAX,
             logged_ps: HashSet::new(),
             unmatched_logs: 0,
             layout_logs: 0,
+            init_logs: 0,
         }
     }
 }
@@ -200,7 +202,6 @@ static ENABLED: AtomicBool = AtomicBool::new(false);
 static TABLE: OnceLock<PomTable> = OnceLock::new();
 static STATE: OnceLock<Mutex<PomState>> = OnceLock::new();
 static PARAMS: OnceLock<[f32; 8]> = OnceLock::new();
-static FRAME: AtomicU64 = AtomicU64::new(0);
 
 static TWIN_COUNT: AtomicU32 = AtomicU32::new(0);
 static SELECTED_COUNT: AtomicU32 = AtomicU32::new(0);
@@ -575,7 +576,19 @@ unsafe extern "system" fn on_init_pipeline_layout(
     if !enabled() || layout == 0 {
         return;
     }
+    {
+        let mut g = lock_state();
+        if g.init_logs < 40 {
+            g.init_logs += 1;
+            drop(g);
+            logger::log(&format!(
+                "[ERRE] pom init_enter: params={} layout=0x{:x} device=0x{:x}",
+                param_count, layout, device as u64
+            ));
+        }
+    }
     let Some(meta) = build_layout_meta(param_count, params) else {
+        logger::log("[ERRE] pom init_layout: build meta failed");
         return;
     };
     let extended = meta.extended;
@@ -587,6 +600,11 @@ unsafe extern "system" fn on_init_pipeline_layout(
         if g.layouts.len() < 8192 {
             g.layouts.insert(layout, meta);
         }
+        drop(g);
+        logger::log(&format!(
+            "[ERRE] pom init_layout: params={} extended={} layout=0x{:x}",
+            param_count, extended, layout
+        ));
     }
     if extended {
         unsafe {
@@ -751,18 +769,6 @@ unsafe extern "system" fn on_push_descriptors(
     }
 }
 
-unsafe extern "system" fn on_present(
-    _queue: *mut c_void,
-    _swapchain: *mut c_void,
-    _source_rect: *const c_void,
-    _dest_rect: *const c_void,
-    _dirty_rect_count: u32,
-    _dirty_rects: *const c_void,
-) {
-    if enabled() {
-        FRAME.fetch_add(1, Ordering::Relaxed);
-    }
-}
 
 // ---------------- ReShade API 虚表调用 ----------------
 
@@ -797,8 +803,6 @@ type BindTablesFn = unsafe extern "system" fn(
     u32,
     u32,
     *const u64,
-    u32,
-    *const u32,
 );
 
 unsafe fn create_param_buffer(device: *mut c_void) -> u64 {
@@ -908,11 +912,19 @@ unsafe fn ensure_layout_tables(device: *mut c_void, layout: u64, pb8: u32, pb13:
         g.param_buffer
     };
     if param_buf == 0 {
+        logger::log(&format!(
+            "[ERRE] pom: creating cbParam upload buffer (device=0x{:x})",
+            device as u64
+        ));
         let created = create_param_buffer(device);
         if created == 0 {
             logger::log("[ERRE] pom: create cbParam upload buffer failed");
             return;
         }
+        logger::log(&format!(
+            "[ERRE] pom: cbParam upload buffer created=0x{:x}",
+            created
+        ));
         let mut g = lock_state();
         if g.param_buffer == 0 {
             g.param_buffer = created;
@@ -920,14 +932,25 @@ unsafe fn ensure_layout_tables(device: *mut c_void, layout: u64, pb8: u32, pb13:
         param_buf = g.param_buffer;
     }
 
+    logger::log(&format!(
+        "[ERRE] pom: allocating tables layout=0x{:x} pb8={} pb13={}",
+        layout, pb8, pb13
+    ));
     let mut scene_table = 0u64;
     let mut param_table = 0u64;
     if !alloc_table(device, layout, pb8, &mut scene_table)
         || !alloc_table(device, layout, pb13, &mut param_table)
     {
-        logger::log("[ERRE] pom: allocate descriptor tables failed");
+        logger::log(&format!(
+            "[ERRE] pom: allocate descriptor tables failed (scene=0x{:x} param=0x{:x})",
+            scene_table, param_table
+        ));
         return;
     }
+    logger::log(&format!(
+        "[ERRE] pom: tables allocated scene=0x{:x} param=0x{:x}",
+        scene_table, param_table
+    ));
     // cbScene 表先写空描述符（读取为零，POM 自动禁用），cbParam 表写固定参数。
     let null_range = BufferRange::default();
     update_table_buffer(device, scene_table, 0, &null_range);
@@ -988,9 +1011,8 @@ unsafe fn on_draw(cmd_list: *mut c_void) {
     if !enabled() || cmd_list.is_null() {
         return;
     }
-    let frame = FRAME.load(Ordering::Relaxed);
-    let mut refresh: Option<(SceneSource, u64, u64)> = None;
-    let bind: (u64, u32, u64, u64); // layout, pb8, scene_table, param_table
+    let mut refresh: Option<(u64, SceneSource, u64)> = None;
+    let bind: (u64, u32, u64, u64);
     {
         let mut g = lock_state();
         let Some(&pipeline) = g.bound.get(&(cmd_list as u64)) else {
@@ -1011,23 +1033,22 @@ unsafe fn on_draw(cmd_list: *mut c_void) {
         }
         DRAWS.fetch_add(1, Ordering::Relaxed);
         let src = g.scene_source;
-        if !matches!(src, SceneSource::None)
-            && (src != g.scene_applied || g.last_scene_frame != frame)
-        {
-            refresh = Some((src, scene_table, g.device));
-            g.scene_applied = src;
-            g.last_scene_frame = frame;
+        if !matches!(src, SceneSource::None) {
+            if src != g.scene_applied {
+                g.scene_applied = src;
+            }
+            // 场景描述符可能每帧被游戏改写（同一句柄指向环缓冲不同偏移），
+            // 每次 POM 绘制前都重新同步一次（单个描述符拷贝，开销可忽略）。
+            refresh = Some((g.device, src, scene_table));
         }
         bind = (layout, meta.pb8, scene_table, param_table);
     }
-    if let Some((src, scene_table, device)) = refresh {
-        unsafe {
-            apply_scene(device, src, scene_table);
-        }
+    if let Some((device, src, scene_table)) = refresh {
+        apply_scene(device, src, scene_table);
     }
     let (layout, pb8, scene_table, param_table) = bind;
     let tables = [scene_table, param_table];
-    let f: BindTablesFn = unsafe { vtable_fn(cmd_list, CMD_VT_BIND_DESCRIPTOR_TABLES2) };
+    let f: BindTablesFn = unsafe { vtable_fn(cmd_list, CMD_VT_BIND_DESCRIPTOR_TABLES) };
     unsafe {
         f(
             cmd_list,
@@ -1036,8 +1057,6 @@ unsafe fn on_draw(cmd_list: *mut c_void) {
             pb8,
             2,
             tables.as_ptr(),
-            0,
-            std::ptr::null(),
         );
     }
 }
@@ -1197,7 +1216,7 @@ pub fn status_line() -> String {
 }
 
 pub fn register_events(addon: *mut c_void) {
-    let events: [(u32, *mut c_void); 12] = [
+    let events: [(u32, *mut c_void); 11] = [
         (EVENT_INIT_DEVICE, on_init_device as *mut c_void),
         (
             EVENT_CREATE_PIPELINE_LAYOUT,
@@ -1221,7 +1240,6 @@ pub fn register_events(addon: *mut c_void) {
         ),
         (EVENT_DRAW, on_draw_event as *mut c_void),
         (EVENT_DRAW_INDEXED, on_draw_indexed_event as *mut c_void),
-        (EVENT_PRESENT, on_present as *mut c_void),
     ];
     for (ev, cb) in events {
         crate::reshade::register_event(addon, ev, cb);
@@ -1229,7 +1247,7 @@ pub fn register_events(addon: *mut c_void) {
 }
 
 pub fn unregister_events(addon: *mut c_void) {
-    let events: [(u32, *mut c_void); 12] = [
+    let events: [(u32, *mut c_void); 11] = [
         (EVENT_INIT_DEVICE, on_init_device as *mut c_void),
         (
             EVENT_CREATE_PIPELINE_LAYOUT,
@@ -1253,7 +1271,6 @@ pub fn unregister_events(addon: *mut c_void) {
         ),
         (EVENT_DRAW, on_draw_event as *mut c_void),
         (EVENT_DRAW_INDEXED, on_draw_indexed_event as *mut c_void),
-        (EVENT_PRESENT, on_present as *mut c_void),
     ];
     for (ev, cb) in events {
         crate::reshade::unregister_event(addon, ev, cb);
