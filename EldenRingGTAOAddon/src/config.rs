@@ -20,7 +20,7 @@ pub struct Config {
     pub verify_ao_signature: bool,
     /// 兼容旧配置：非严格模式下的长度匹配开关。
     pub match_by_length: bool,
-    /// 追加诊断日志到 `gtao_addon.log`。
+    /// 追加诊断日志到 `gtao_addon.log`（默认关闭，需要排查时在面板或 ini 中开启）。
     pub logging: bool,
     pub log_path: PathBuf,
     /// 外部 twin 表（与 `ER**TW1` 格式一致），用于替换其它 AO pass。
@@ -72,7 +72,7 @@ impl Default for Config {
             variant_mask: 0x0f,
             verify_ao_signature: true,
             match_by_length: true,
-            logging: true,
+            logging: false,
             log_path: PathBuf::from("gtao_addon.log"),
             twins_file: None,
             remove_gloss_clamp: true,

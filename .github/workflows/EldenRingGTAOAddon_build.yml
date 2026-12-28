@@ -1,4 +1,4 @@
-name: 构建 EldenRingGTAO (ReShade .addon64)
+name: 构建 ERRE (ReShade .addon64)
 
 on:
   workflow_dispatch:
@@ -35,17 +35,17 @@ jobs:
     - name: 准备产物并检查 AddonInit/AddonUninit 导出
       run: |
         mkdir -p output
-        cp EldenRingGTAOAddon/target/x86_64-pc-windows-gnu/release/gtao_addon64.dll output/gtao.addon64
+        cp EldenRingGTAOAddon/target/x86_64-pc-windows-gnu/release/erre_addon64.dll output/ERRE.addon64
         cp EldenRingGTAOAddon/gtao.ini output/gtao.ini
         cp EldenRingGTAOAddon/assets/er_gtao_twins.bin output/er_gtao_twins.bin
         ls -la output/
-        x86_64-w64-mingw32-objdump -p output/gtao.addon64 | grep -A5 '\[Ordinal/Name Pointer\] Table'
+        x86_64-w64-mingw32-objdump -p output/ERRE.addon64 | grep -A5 '\[Ordinal/Name Pointer\] Table'
 
     - name: 上传构建产物
       uses: actions/upload-artifact@v4
       with:
-        name: EldenRingGTAO-Addon64
+        name: ERRE-Addon64
         path: |
-          output/gtao.addon64
+          output/ERRE.addon64
           output/gtao.ini
           output/er_gtao_twins.bin

@@ -1,4 +1,4 @@
-//! ReShade 6 add-on (gtao.addon64)：《艾尔登法环》渲染增强面板。
+//! ReShade 6 add-on (ERRE.addon64)：《艾尔登法环》渲染增强面板。
 //!
 //! 通过 ReShade 官方事件实现三项功能（不写系统 DLL、不代理 D3D12）：
 //!   1. GTAO 替换（4 个 ScreenSpaceAO2 变体，带画质档位过滤）；
@@ -139,7 +139,7 @@ pub extern "system" fn AddonInit(addon: *mut c_void, reshade: *mut c_void) -> bo
     // 同时保留 title = null，使「插件」页本插件条目下也有同一套设置。
     let named_ok = reshade::register_overlay_for_addon(
         addon,
-        cz!("GTAO 环境光遮蔽 - 性能调优").as_ptr(),
+        cz!("ERRE").as_ptr(),
         on_overlay as *mut c_void,
     );
     let settings_ok = reshade::register_overlay(std::ptr::null(), on_overlay as *mut c_void);
@@ -155,7 +155,7 @@ pub extern "system" fn AddonInit(addon: *mut c_void, reshade: *mut c_void) -> bo
 pub extern "system" fn AddonUninit(addon: *mut c_void, _reshade: *mut c_void) {
     reshade::unregister_overlay_for_addon(
         addon,
-        cz!("GTAO 环境光遮蔽 - 性能调优").as_ptr(),
+        cz!("ERRE").as_ptr(),
         on_overlay as *mut c_void,
     );
     reshade::unregister_overlay(std::ptr::null(), on_overlay as *mut c_void);
@@ -344,7 +344,7 @@ unsafe extern "system" fn on_overlay(_runtime: *mut c_void) {
     };
     let s = &state.runtime.settings;
 
-    imgui::text(cz!("艾尔登法环渲染增强 —— 中文设置面板"));
+    imgui::text(cz!("ERRE 渲染增强"));
     imgui::separator();
     txt("修改设置后，已创建的管线/资源不会自动重建；请重载关卡（或切换画质）让改动生效。");
     imgui::spacing();
@@ -518,8 +518,6 @@ unsafe extern "system" fn on_overlay(_runtime: *mut c_void) {
         if sh.promoted_resources == 0 && sh.pso_dsv32 == 0 {
             txt("阴影增强需在重启游戏或重载关卡前开启，才能作用到新建资源与管线。");
         }
-        imgui::separator();
-        txt("若仍卡顿：选「仅高画质档」，或在游戏内把 AO 设为「高」而非「最大」。");
     }
 }
 
