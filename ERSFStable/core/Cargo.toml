@@ -1,0 +1,12 @@
+[package]
+name = "ersf-core"
+description = "The parts of ERSF that need no game: locks and signals, lists"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+iced-x86.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading"] }

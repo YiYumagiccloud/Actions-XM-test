@@ -1,0 +1,60 @@
+name: 构建 ERSF Stable (低风险精简版)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号（Release tag 为 <version>-ersf-stable-rust）'
+        required: true
+        default: 'v1.0.0'
+        type: string
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+
+    permissions:
+      contents: write
+
+    steps:
+    - name: 检出仓库
+      uses: actions/checkout@v4
+
+    - name: 安装 MinGW 与 Rust 工具链
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+        rustup toolchain install 1.99.1 --profile minimal --target x86_64-pc-windows-gnu --no-self-update
+
+    - name: 编译 ERSF.dll (Stable)
+      run: |
+        cargo +1.99.1 build --release --manifest-path ERSFStable/Cargo.toml --target x86_64-pc-windows-gnu
+
+    - name: 准备发布文件（DLL + 默认配置）
+      run: |
+        mkdir -p output
+        cp ERSFStable/target/x86_64-pc-windows-gnu/release/ERSF.dll output/ERSF.dll
+        cp ERSFStable/ERSF.toml output/ERSF.toml
+        ls -la output/
+        objdump -p output/ERSF.dll | grep -A10 '\[Ordinal/Name Pointer\] Table'
+
+    - name: 上传构建产物（Artifact）
+      uses: actions/upload-artifact@v4
+      with:
+        name: ERSF-Stable-Rust
+        path: |
+          output/ERSF.dll
+          output/ERSF.toml
+
+    - name: 自动创建 Release 并上传 DLL 与配置
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: ${{ github.event.inputs.version }}-ersf-stable-rust
+        name: ERSF Stable (Rust) ${{ github.event.inputs.version }}
+        files: |
+          output/ERSF.dll
+          output/ERSF.toml
+        generate_release_notes: true
+        target_commitish: ${{ github.sha }}
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
