@@ -1,4 +1,7 @@
 //! 从 addon 同目录的 `gtao.ini` 读取初始配置，并支持由中文设置面板写回。
+//!
+//! 同时兼容 FSS `NativeDLSS.ini` 的 `[Graphics]` 键名（RemoveGlossClamp、
+//! ShadowDepth32、ShadowDepthBiasScale、ShadowCasterCull）。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,7 +14,7 @@ pub struct Config {
     pub exact_twin_length: bool,
     /// 自定义模式下的原版着色器最小字节数。
     pub min_vanilla_bytes: u32,
-    /// 四个 AO 变体的启用位掩码（bit0..3）。
+    /// 四个 AO 变体的启用位掩码（bit0..3，语义顺序：基础/带法线/重投影/带法线+重投影）。
     pub variant_mask: u8,
     /// 是否要求 PS 具备 ScreenSpaceAO2 的 DXBC 特征。
     pub verify_ao_signature: bool,
@@ -22,12 +25,43 @@ pub struct Config {
     pub log_path: PathBuf,
     /// 外部 twin 表（与 `ER**TW1` 格式一致），用于替换其它 AO pass。
     pub twins_file: Option<String>,
+    /// 高光截断移除（替换 29 个 GXLightAcc_* 光照累加 PS）。
+    pub remove_gloss_clamp: bool,
+    /// 阴影深度 32 位（R16_TYPELESS -> R32_TYPELESS，实验性，需重载关卡）。
+    pub shadow_depth32: bool,
+    /// 深度偏置缩放（1.0 = 不修改）。
+    pub shadow_depth_bias_scale: f32,
+    /// 阴影投射体剔除模式：-1 = 不修改，0 = none，1 = front，2 = back。
+    pub shadow_caster_cull: i32,
 }
 
 /// 画质档位预设（与中文面板下拉对应）。
 pub const PROFILE_HIGH_ONLY: i32 = 0;
 pub const PROFILE_ALL: i32 = 1;
 pub const PROFILE_CUSTOM: i32 = 2;
+
+const GTAO_KEYS: &[&str] = &[
+    "enabled",
+    "gtaovisibility",
+    "exacttwinlength",
+    "onlyhighquality",
+    "minvanillabytes",
+    "minoriginalbytes",
+    "variantmask",
+    "matchbylength",
+    "verifyaosignature",
+    "logging",
+    "log",
+    "profile",
+    "removeglossclamp",
+];
+
+const SHADOW_KEYS: &[&str] = &[
+    "shadowdepth32",
+    "shadowdepthbiasscale",
+    "shadowdepth32biasscale",
+    "shadowcastercull",
+];
 
 impl Default for Config {
     fn default() -> Self {
@@ -41,12 +75,23 @@ impl Default for Config {
             logging: true,
             log_path: PathBuf::from("gtao_addon.log"),
             twins_file: None,
+            remove_gloss_clamp: true,
+            shadow_depth32: false,
+            shadow_depth_bias_scale: 1.0,
+            shadow_caster_cull: -1,
         }
     }
 }
 
 pub fn ini_path(dll_dir: &Path) -> PathBuf {
     dll_dir.join("gtao.ini")
+}
+
+fn parse_bool(value: &str) -> bool {
+    matches!(
+        value.to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
 }
 
 fn parse_ini(dll_dir: &Path, cfg: &mut Config) {
@@ -68,7 +113,7 @@ fn parse_ini(dll_dir: &Path, cfg: &mut Config) {
         if let Some((key, value)) = line.split_once('=') {
             let key = key.trim().to_ascii_lowercase();
             let value = value.trim();
-            let flag = matches!(value.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on");
+            let flag = parse_bool(value);
             match (section.as_str(), key.as_str()) {
                 ("gtao", "enabled" | "gtaovisibility") => cfg.enabled = flag,
                 ("gtao", "exacttwinlength" | "onlyhighquality") => cfg.exact_twin_length = flag,
@@ -90,6 +135,20 @@ fn parse_ini(dll_dir: &Path, cfg: &mut Config) {
                         cfg.twins_file = Some(value.to_string());
                     }
                 }
+                ("gtao" | "graphics", "removeglossclamp") => cfg.remove_gloss_clamp = flag,
+                ("shadow" | "graphics", "shadowdepth32") => cfg.shadow_depth32 = flag,
+                ("shadow" | "graphics", "shadowdepthbiasscale" | "shadowdepth32biasscale") => {
+                    if let Ok(v) = value.parse::<f32>() {
+                        if v.is_finite() {
+                            cfg.shadow_depth_bias_scale = v.clamp(0.0, 2.0);
+                        }
+                    }
+                }
+                ("shadow" | "graphics", "shadowcastercull") => {
+                    if let Ok(v) = value.parse::<i32>() {
+                        cfg.shadow_caster_cull = v.clamp(-1, 2);
+                    }
+                }
                 _ => {}
             }
         }
@@ -108,61 +167,14 @@ impl Config {
     pub fn save(&self, dll_dir: &Path, profile: i32) -> std::io::Result<()> {
         let path = ini_path(dll_dir);
         let existing = fs::read_to_string(&path).unwrap_or_default();
-        let mut out = String::new();
-        let mut in_gtao = false;
-        let mut written = Vec::<&str>::new();
-
-        for line in existing.lines() {
-            let t = line.trim();
-            if t.starts_with('[') && t.ends_with(']') {
-                if in_gtao {
-                    out.push_str(&self.gtao_keys(&mut written, profile));
-                }
-                in_gtao = t[1..t.len() - 1].trim().eq_ignore_ascii_case("gtao");
-                out.push_str(line);
-                out.push('\n');
-                continue;
-            }
-            if in_gtao {
-                if let Some((k, _)) = t.split_once('=') {
-                    let key = k.trim().to_ascii_lowercase();
-                    if matches!(
-                        key.as_str(),
-                        "enabled"
-                            | "gtaovisibility"
-                            | "exacttwinlength"
-                            | "onlyhighquality"
-                            | "minvanillabytes"
-                            | "minoriginalbytes"
-                            | "variantmask"
-                            | "matchbylength"
-                            | "verifyaosignature"
-                            | "logging"
-                            | "log"
-                            | "profile"
-                    ) {
-                        continue;
-                    }
-                }
-            }
-            out.push_str(line);
-            out.push('\n');
-        }
-        if in_gtao {
-            out.push_str(&self.gtao_keys(&mut written, profile));
-        } else {
-            if !existing.is_empty() && !existing.ends_with('\n') {
-                out.push('\n');
-            }
-            out.push_str("\n[GTAO]\n");
-            out.push_str(&self.gtao_keys(&mut written, profile));
-        }
+        let out = rewrite_section(&existing, "gtao", &self.gtao_keys(profile), GTAO_KEYS);
+        let out = rewrite_section(&out, "shadow", &self.shadow_keys(), SHADOW_KEYS);
         fs::write(&path, out)
     }
 
-    fn gtao_keys(&self, written: &mut Vec<&str>, profile: i32) -> String {
+    fn gtao_keys(&self, profile: i32) -> String {
         let mut s = String::new();
-        let pairs: [(&str, String); 7] = [
+        let pairs: [(&str, String); 8] = [
             ("Enabled", self.enabled.to_string()),
             ("Profile", profile.to_string()),
             ("ExactTwinLength", self.exact_twin_length.to_string()),
@@ -170,11 +182,109 @@ impl Config {
             ("VariantMask", format!("0x{:02x}", self.variant_mask)),
             ("VerifyAoSignature", self.verify_ao_signature.to_string()),
             ("Logging", self.logging.to_string()),
+            ("RemoveGlossClamp", self.remove_gloss_clamp.to_string()),
         ];
         for (k, v) in pairs {
             s.push_str(&format!("{}={}\n", k, v));
-            written.push(k);
         }
         s
+    }
+
+    fn shadow_keys(&self) -> String {
+        format!(
+            "ShadowDepth32={}\nShadowDepthBiasScale={:.2}\nShadowCasterCull={}\n",
+            self.shadow_depth32, self.shadow_depth_bias_scale, self.shadow_caster_cull
+        )
+    }
+}
+
+/// 重写指定段：删除该段中的已知键（保留注释和其它键），并在段首写入新键。
+fn rewrite_section(existing: &str, section: &str, new_keys: &str, known: &[&str]) -> String {
+    let mut out = String::new();
+    let mut in_target = false;
+    let mut inserted = false;
+    let mut found_section = false;
+
+    for line in existing.lines() {
+        let t = line.trim();
+        if t.starts_with('[') && t.ends_with(']') {
+            if in_target && !inserted {
+                out.push_str(new_keys);
+                inserted = true;
+            }
+            let name = t[1..t.len() - 1].trim();
+            in_target = name.eq_ignore_ascii_case(section);
+            if in_target {
+                found_section = true;
+                out.push_str(line);
+                out.push('\n');
+                out.push_str(new_keys);
+                inserted = true;
+                continue;
+            }
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        if in_target {
+            if !t.is_empty() && !t.starts_with(';') && !t.starts_with('#') {
+                if let Some((k, _)) = t.split_once('=') {
+                    let key = k.trim().to_ascii_lowercase();
+                    if known.iter().any(|x| *x == key) {
+                        continue;
+                    }
+                }
+            }
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+
+    if !found_section {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push('[');
+        out.push_str(section);
+        out.push_str("]\n");
+        out.push_str(new_keys);
+    } else if in_target && !inserted {
+        out.push_str(new_keys);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saves_and_parses_new_keys() {
+        let dir = std::env::temp_dir().join("gtao_cfg_test");
+        let _ = fs::create_dir_all(&dir);
+        let mut cfg = Config::default();
+        cfg.remove_gloss_clamp = false;
+        cfg.shadow_depth32 = true;
+        cfg.shadow_depth_bias_scale = 0.5;
+        cfg.shadow_caster_cull = 0;
+        cfg.save(&dir, PROFILE_HIGH_ONLY).unwrap();
+        let text = fs::read_to_string(ini_path(&dir)).unwrap();
+        let mut parsed = Config::default();
+        parse_ini(&dir, &mut parsed);
+        assert!(!parsed.remove_gloss_clamp);
+        assert!(parsed.shadow_depth32);
+        assert!((parsed.shadow_depth_bias_scale - 0.5).abs() < 1e-6);
+        assert_eq!(parsed.shadow_caster_cull, 0);
+        // 再次保存不应重复段
+        cfg.save(&dir, PROFILE_HIGH_ONLY).unwrap();
+        let text2 = fs::read_to_string(ini_path(&dir)).unwrap();
+        assert_eq!(text, text2);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

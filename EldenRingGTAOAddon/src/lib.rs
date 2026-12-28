@@ -1,14 +1,20 @@
-//! ReShade 6 add-on (gtao.addon64)：为《艾尔登法环》替换可见性位掩码 GTAO，
-//! 并在 ReShade「插件」页提供中文性能调优面板。
+//! ReShade 6 add-on (gtao.addon64)：《艾尔登法环》渲染增强面板。
 //!
-//! 仅使用官方 addon_event::create_pipeline / ReShadeRegisterOverlay /
-//! ReShadeGetImGuiFunctionTable，不写系统 DLL、不代理 D3D12、不改游戏内存。
+//! 通过 ReShade 官方事件实现三项功能（不写系统 DLL、不代理 D3D12）：
+//!   1. GTAO 替换（4 个 ScreenSpaceAO2 变体，带画质档位过滤）；
+//!   2. RemoveGlossClamp（替换 29 个 GXLightAcc_* 光照累加 PS）；
+//!   3. ShadowDepth32 / 深度偏置缩放 / 阴影剔除模式（阴影增强，实验性）。
+//!
+//! UI 参考 RenoDX：注册独立命名窗口（ReShadeRegisterOverlay），
+//! 同时保留插件页设置区；ImGui 函数表按 ReShade 版本自动选择。
 
 mod config;
+mod gloss;
 mod imgui;
 mod logger;
 mod reshade;
 mod settings;
+mod shadow;
 mod twins;
 
 use std::ffi::{c_void, CString};
@@ -25,6 +31,7 @@ struct State {
     config: Config,
     dir: PathBuf,
     twins: Vec<Twin>,
+    gloss: Vec<Twin>,
     runtime: Runtime,
 }
 
@@ -72,16 +79,21 @@ pub extern "system" fn AddonInit(addon: *mut c_void, reshade: *mut c_void) -> bo
     let imgui_func = reshade::imgui_function_table();
     let imgui_bound = unsafe { imgui::bind(imgui_func) };
     let twins = twins::load_twins(&config, &dir);
+    let gloss = gloss::load();
     let runtime = Runtime::from_config(&config);
 
     logger::log(&format!(
-        "[gtao-addon] init: enabled={} exact_twin_length={} min_vanilla_bytes={} variant_mask=0x{:02x} variants={} (ReShade create_pipeline={})",
+        "[gtao-addon] init: enabled={} exact_twin_length={} min_vanilla_bytes={} variant_mask=0x{:02x} variants={} gloss={} remove_gloss_clamp={} shadow32={} bias_scale={:.2} cull={}",
         config.enabled,
         config.exact_twin_length,
         config.min_vanilla_bytes,
         config.variant_mask,
         twins.len(),
-        reshade::EVENT_CREATE_PIPELINE
+        gloss.len(),
+        config.remove_gloss_clamp,
+        config.shadow_depth32,
+        config.shadow_depth_bias_scale,
+        config.shadow_caster_cull,
     ));
     logger::log(&format!(
         "[gtao-addon] ui: overlay_api={} imgui_export={} imgui_table={} ready={}",
@@ -95,12 +107,33 @@ pub extern "system" fn AddonInit(addon: *mut c_void, reshade: *mut c_void) -> bo
         config,
         dir,
         twins,
+        gloss,
         runtime,
     });
     reshade::register_event(
         addon,
         reshade::EVENT_CREATE_PIPELINE,
         on_create_pipeline as *mut c_void,
+    );
+    reshade::register_event(
+        addon,
+        shadow::EVENT_CREATE_RESOURCE,
+        on_create_resource as *mut c_void,
+    );
+    reshade::register_event(
+        addon,
+        shadow::EVENT_INIT_RESOURCE,
+        on_init_resource as *mut c_void,
+    );
+    reshade::register_event(
+        addon,
+        shadow::EVENT_DESTROY_RESOURCE,
+        on_destroy_resource as *mut c_void,
+    );
+    reshade::register_event(
+        addon,
+        shadow::EVENT_CREATE_RESOURCE_VIEW,
+        on_create_resource_view as *mut c_void,
     );
     // 参考 RenoDX：注册独立命名窗口，按 Home 打开 ReShade 后直接可见；
     // 同时保留 title = null，使「插件」页本插件条目下也有同一套设置。
@@ -126,13 +159,56 @@ pub extern "system" fn AddonUninit(addon: *mut c_void, _reshade: *mut c_void) {
         on_overlay as *mut c_void,
     );
     reshade::unregister_overlay(std::ptr::null(), on_overlay as *mut c_void);
-    reshade::unregister_event(
-        addon,
-        reshade::EVENT_CREATE_PIPELINE,
-        on_create_pipeline as *mut c_void,
-    );
+    for (event, cb) in [
+        (reshade::EVENT_CREATE_PIPELINE, on_create_pipeline as *mut c_void),
+        (shadow::EVENT_CREATE_RESOURCE, on_create_resource as *mut c_void),
+        (shadow::EVENT_INIT_RESOURCE, on_init_resource as *mut c_void),
+        (shadow::EVENT_DESTROY_RESOURCE, on_destroy_resource as *mut c_void),
+        (
+            shadow::EVENT_CREATE_RESOURCE_VIEW,
+            on_create_resource_view as *mut c_void,
+        ),
+    ] {
+        reshade::unregister_event(addon, event, cb);
+    }
     reshade::unregister_addon(addon);
     logger::log("[gtao-addon] unloaded");
+}
+
+/// bool (device, desc&, initial_data, initial_state)
+unsafe extern "system" fn on_create_resource(
+    _device: *mut c_void,
+    desc: *mut shadow::ResourceDesc,
+    _initial_data: *mut c_void,
+    _initial_state: u32,
+) -> bool {
+    shadow::on_create_resource(desc)
+}
+
+/// void (device, const desc&, initial_data, initial_state, resource)
+unsafe extern "system" fn on_init_resource(
+    _device: *mut c_void,
+    desc: *const shadow::ResourceDesc,
+    _initial_data: *mut c_void,
+    _initial_state: u32,
+    resource: u64,
+) {
+    shadow::on_init_resource(desc, resource);
+}
+
+/// void (device, resource)
+unsafe extern "system" fn on_destroy_resource(_device: *mut c_void, resource: u64) {
+    shadow::on_destroy_resource(resource);
+}
+
+/// bool (device, resource, usage_type, resource_view_desc&)
+unsafe extern "system" fn on_create_resource_view(
+    _device: *mut c_void,
+    resource: u64,
+    usage: u32,
+    desc: *mut shadow::ResourceViewDesc,
+) -> bool {
+    shadow::on_create_resource_view(resource, usage, desc)
 }
 
 /// bool (api::device *device, api::pipeline_layout layout,
@@ -143,39 +219,53 @@ unsafe extern "system" fn on_create_pipeline(
     subobject_count: u32,
     subobjects: *const PipelineSubobject,
 ) -> bool {
+    // 阴影增强不依赖 GTAO 总开关。
+    let mut modified = shadow::on_create_pipeline(subobject_count, subobjects);
+
     let Some(state) = STATE.get() else {
-        return false;
+        return modified;
     };
     let s = &state.runtime.settings;
-    if !s.enabled.load(Ordering::Relaxed) {
-        return false;
-    }
     let filter = MatchFilter {
         exact_twin_length: s.exact_twin_length.load(Ordering::Relaxed),
         min_vanilla_bytes: s.min_vanilla_bytes.load(Ordering::Relaxed),
         variant_mask: s.variant_mask.load(Ordering::Relaxed),
         length_tolerance: 32,
     };
-    replace_ps(
+    if replace_ps(
         subobject_count,
         subobjects,
         &state.config,
         &state.twins,
+        &state.gloss,
         filter,
+        s.enabled.load(Ordering::Relaxed),
+        s.gloss.load(Ordering::Relaxed),
         &state.runtime,
-    )
+    ) {
+        modified = true;
+    }
+    modified
 }
 
-/// 返回是否替换了 PS；同时把每个 AO 变体的替换/跳过情况计入统计。
+/// 尝试替换像素着色器：先匹配高光截断表，再匹配 GTAO 表。
+/// 返回是否替换了 PS；同时计入命中/跳过统计。
+#[allow(clippy::too_many_arguments)]
 unsafe fn replace_ps(
     subobject_count: u32,
     subobjects: *const PipelineSubobject,
     cfg: &Config,
-    twin_list: &[Twin],
+    gtao: &[Twin],
+    gloss_twins: &[Twin],
     filter: MatchFilter,
+    gtao_enabled: bool,
+    gloss_enabled: bool,
     runtime: &Runtime,
 ) -> bool {
-    if twin_list.is_empty() || subobjects.is_null() {
+    if subobjects.is_null() {
+        return false;
+    }
+    if (!gtao_enabled || gtao.is_empty()) && (!gloss_enabled || gloss_twins.is_empty()) {
         return false;
     }
 
@@ -190,20 +280,40 @@ unsafe fn replace_ps(
             continue;
         }
         let ps = std::slice::from_raw_parts(desc.code, desc.code_size);
-        match twins::find_replacement_filtered(ps, twin_list, cfg, filter) {
-            twins::MatchOutcome::Replace(replacement, _) => {
+
+        if gloss_enabled && !gloss_twins.is_empty() {
+            if let Some(replacement) = gloss::find_replacement(ps, gloss_twins) {
                 desc.code = replacement.as_ptr();
                 desc.code_size = replacement.len();
-                runtime.record_hit(ps.len() as u32, true);
+                runtime.record_gloss_hit();
                 logger::log(&format!(
-                    "[gtao-addon] replaced PS ({} -> {} bytes) via create_pipeline",
+                    "[gtao-addon] replaced gloss PS ({} -> {} bytes) via create_pipeline",
                     ps.len(),
                     replacement.len()
                 ));
                 return true;
             }
+        }
+
+        if !gtao_enabled || gtao.is_empty() {
+            continue;
+        }
+        match twins::find_replacement_filtered(ps, gtao, cfg, filter) {
+            twins::MatchOutcome::Replace(replacement, idx) => {
+                desc.code = replacement.as_ptr();
+                desc.code_size = replacement.len();
+                let label = gtao.get(idx).map(|t| t.name.as_str());
+                runtime.record_hit(ps.len() as u32, true, label);
+                logger::log(&format!(
+                    "[gtao-addon] replaced PS ({} -> {} bytes, variant={}) via create_pipeline",
+                    ps.len(),
+                    replacement.len(),
+                    label.unwrap_or("?")
+                ));
+                return true;
+            }
             twins::MatchOutcome::Filtered => {
-                runtime.record_hit(ps.len() as u32, false);
+                runtime.record_hit(ps.len() as u32, false, None);
             }
             twins::MatchOutcome::NotAo => {}
         }
@@ -218,7 +328,6 @@ fn txt(s: &str) {
 }
 
 /// ReShade 设置页回调：void (api::effect_runtime *runtime)。
-/// ReShade 已在外层 BeginChild 中，因此这里只绘制控件。
 unsafe extern "system" fn on_overlay(_runtime: *mut c_void) {
     if !OVERLAY_SEEN.swap(true, Ordering::Relaxed) {
         logger::log(&format!(
@@ -235,9 +344,13 @@ unsafe extern "system" fn on_overlay(_runtime: *mut c_void) {
     };
     let s = &state.runtime.settings;
 
-    imgui::text(cz!("环境光遮蔽增强（GTAO）—— 中文性能调优面板"));
+    imgui::text(cz!("艾尔登法环渲染增强 —— 中文设置面板"));
     imgui::separator();
+    txt("修改设置后，已创建的管线/资源不会自动重建；请重载关卡（或切换画质）让改动生效。");
+    imgui::spacing();
 
+    // ---------------- GTAO ----------------
+    imgui::text(cz!("【GTAO 环境光遮蔽】"));
     let mut enabled = s.enabled.load(Ordering::Relaxed);
     if imgui::checkbox(cz!("启用 GTAO 替换"), &mut enabled) {
         s.enabled.store(enabled, Ordering::Relaxed);
@@ -245,10 +358,7 @@ unsafe extern "system" fn on_overlay(_runtime: *mut c_void) {
     if imgui::is_item_hovered() {
         imgui::tooltip(cz!("关闭后恢复游戏原生 SSAO，可用来对比画质与帧率"));
     }
-    txt("修改后请在游戏内切换一次 AO 画质（或重载关卡），让游戏重建管线生效。");
-    imgui::spacing();
 
-    imgui::text(cz!("画质档位过滤（解决游戏内 AO 质量失效与卡顿）"));
     let mut profile = s.profile.load(Ordering::Relaxed);
     let profiles = [
         cz!("仅高画质档（推荐）"),
@@ -279,13 +389,12 @@ unsafe extern "system" fn on_overlay(_runtime: *mut c_void) {
     imgui::end_disabled();
 
     match profile {
-        PROFILE_HIGH_ONLY => txt("仅替换 twin 表记录的原版高画质 AO，低画质档交还游戏原生 SSAO。"),
+        PROFILE_HIGH_ONLY => txt("仅替换 twin 表记录的原版高画质 AO（9951 / 10499 字节），低画质档交还游戏原生 SSAO。"),
         PROFILE_ALL => txt("所有 AO 画质档都替换为 GTAO：画质最好，但性能开销最大。"),
-        _ => txt("按下方字节阈值筛选；建议设为 9900 以跳过低画质档。"),
+        _ => txt("按上方字节阈值筛选；建议设为 9900 以跳过低画质档。"),
     }
-    imgui::spacing();
 
-    imgui::text(cz!("按着色器变体启用"));
+    imgui::text(cz!("按着色器变体启用（改动后需切换一次 AO 画质或重载关卡）"));
     let mut mask = s.variant_mask.load(Ordering::Relaxed);
     let variant_labels = [
         cz!("基础 AO（ScreenSpaceAO2）"),
@@ -306,6 +415,61 @@ unsafe extern "system" fn on_overlay(_runtime: *mut c_void) {
     }
     imgui::spacing();
 
+    // ---------------- Gloss clamp ----------------
+    imgui::text(cz!("【高光截断移除】"));
+    let mut gloss_on = s.gloss.load(Ordering::Relaxed);
+    if imgui::checkbox(cz!("移除镜面高光 Clamp（RemoveGlossClamp）"), &mut gloss_on) {
+        s.gloss.store(gloss_on, Ordering::Relaxed);
+    }
+    if imgui::is_item_hovered() {
+        imgui::tooltip(cz!(
+            "替换 29 个 GXLightAcc_* 光照累加像素着色器，去掉高光亮度上限；需重载关卡生效"
+        ));
+    }
+    imgui::spacing();
+
+    // ---------------- Shadow ----------------
+    imgui::text(cz!("【阴影增强（实验性）】"));
+    let mut depth32 = shadow::DEPTH32.load(Ordering::Relaxed);
+    if imgui::checkbox(cz!("阴影深度 32 位（ShadowDepth32）"), &mut depth32) {
+        shadow::DEPTH32.store(depth32, Ordering::Relaxed);
+    }
+    if imgui::is_item_hovered() {
+        imgui::tooltip(cz!(
+            "R16_TYPELESS 深度提升为 R32_TYPELESS，DSV/PSO 同步改为 D32_FLOAT；需重载关卡，若异常请关闭"
+        ));
+    }
+
+    let mut bias_pct = shadow::BIAS_PERCENT.load(Ordering::Relaxed) as i32;
+    if imgui::slider_int(
+        cz!("深度偏置缩放"),
+        &mut bias_pct,
+        0,
+        200,
+        cz!("%d%%"),
+    ) {
+        shadow::BIAS_PERCENT.store(bias_pct.clamp(0, 200) as u32, Ordering::Relaxed);
+    }
+    if imgui::is_item_hovered() {
+        imgui::tooltip(cz!("仅作用于无渲染目标的深度管线；100% = 保持原版，50% = 偏置减半"));
+    }
+
+    let mut cull_sel = shadow::CASTER_CULL.load(Ordering::Relaxed) + 1; // -1..2 -> 0..3
+    let cull_items = [
+        cz!("不修改（默认）"),
+        cz!("不剔除（None）"),
+        cz!("剔除正面（Front）"),
+        cz!("剔除背面（Back）"),
+    ];
+    if imgui::combo(cz!("阴影投射体剔除模式"), &mut cull_sel, &cull_items) {
+        shadow::CASTER_CULL.store((cull_sel - 1).clamp(-1, 2), Ordering::Relaxed);
+    }
+    if imgui::is_item_hovered() {
+        imgui::tooltip(cz!("覆盖 depth-only 管线的光栅化剔除模式；默认不修改"));
+    }
+    imgui::spacing();
+
+    // ---------------- 日志与保存 ----------------
     let mut logging = s.logging.load(Ordering::Relaxed);
     if imgui::checkbox(cz!("写入详细日志（gtao_addon.log）"), &mut logging) {
         s.logging.store(logging, Ordering::Relaxed);
@@ -327,20 +491,32 @@ unsafe extern "system" fn on_overlay(_runtime: *mut c_void) {
         imgui::text(cz!("已保存"));
     }
 
-    if imgui::collapsing_header(cz!("本次运行命中统计（按原版着色器大小）")) {
+    // ---------------- 统计 ----------------
+    if imgui::collapsing_header(cz!("本次运行统计")) {
         let stats = state.runtime.stats.lock().unwrap_or_else(|e| e.into_inner());
         txt(&format!(
-            "已替换 {} 次，已跳过 {} 次",
-            stats.total_replaced, stats.total_skipped
+            "AO：已替换 {} 次，已跳过 {} 次；高光截断：已替换 {} 次",
+            stats.total_replaced, stats.total_skipped, stats.gloss_replaced
         ));
         if stats.entries.is_empty() {
             txt("尚未检测到 AO 着色器；进入游戏场景后会自动统计。");
         }
         for e in stats.entries.iter().take(12) {
+            let label = e.label.as_deref().unwrap_or("未知变体");
             txt(&format!(
-                "  {} 字节：替换 {} 次 / 跳过 {} 次",
-                e.vanilla_len, e.replaced, e.skipped
+                "  {}（{} 字节）：替换 {} 次 / 跳过 {} 次",
+                label, e.vanilla_len, e.replaced, e.skipped
             ));
+        }
+        drop(stats);
+
+        let sh = shadow::snapshot();
+        txt(&format!(
+            "阴影：已提升 {} 个深度资源，重映射 {} 个视图；PSO DSV32 {} 次 / 偏置 {} 次 / 剔除 {} 次",
+            sh.promoted_resources, sh.view_remaps, sh.pso_dsv32, sh.pso_bias, sh.pso_cull
+        ));
+        if sh.promoted_resources == 0 && sh.pso_dsv32 == 0 {
+            txt("阴影增强需在重启游戏或重载关卡前开启，才能作用到新建资源与管线。");
         }
         imgui::separator();
         txt("若仍卡顿：选「仅高画质档」，或在游戏内把 AO 设为「高」而非「最大」。");
@@ -355,6 +531,7 @@ mod tests {
     fn replaces_ao_subobject_only() {
         let cfg = Config::default();
         let twins = twins::load_twins(&cfg, std::path::Path::new("."));
+        let gloss_twins: Vec<Twin> = Vec::new();
         let runtime = Runtime::from_config(&cfg);
         assert_eq!(twins.len(), 4);
         let vanilla = b"DXBC\x01\0\0\0".repeat(8);
@@ -374,12 +551,36 @@ mod tests {
         }];
         let filter = MatchFilter::from_config(&cfg);
 
-        assert!(!unsafe { replace_ps(1, subobjects.as_ptr(), &cfg, &twins, filter, &runtime) });
+        assert!(!unsafe {
+            replace_ps(
+                1,
+                subobjects.as_ptr(),
+                &cfg,
+                &twins,
+                &gloss_twins,
+                filter,
+                true,
+                false,
+                &runtime,
+            )
+        });
 
         let ao = &twins[0].replacement;
         ps_desc.code = ao.as_ptr();
         ps_desc.code_size = ao.len();
-        assert!(unsafe { replace_ps(1, subobjects.as_ptr(), &cfg, &twins, filter, &runtime) });
+        assert!(unsafe {
+            replace_ps(
+                1,
+                subobjects.as_ptr(),
+                &cfg,
+                &twins,
+                &gloss_twins,
+                filter,
+                true,
+                false,
+                &runtime,
+            )
+        });
         assert_eq!(ps_desc.code, twins[0].replacement.as_ptr());
         assert_eq!(ps_desc.code_size, twins[0].replacement.len());
     }
@@ -421,5 +622,98 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn variant_mask_uses_ui_bit_order() {
+        let cfg = Config::default();
+        let twins = twins::load_twins(&cfg, std::path::Path::new("."));
+        // 只启用「基础 AO」（bit0）→ 应只替换 ScreenSpaceAO2（twin idx 2）。
+        let filter = MatchFilter {
+            exact_twin_length: true,
+            min_vanilla_bytes: 9900,
+            variant_mask: 0b0001,
+            length_tolerance: 32,
+        };
+        let base = twins
+            .iter()
+            .position(|t| t.name == "ScreenSpaceAO2")
+            .unwrap();
+        assert_eq!(base, 2);
+        assert!(matches!(
+            twins::find_replacement_filtered(&twins[base].replacement, &twins, &cfg, filter),
+            twins::MatchOutcome::Replace(..)
+        ));
+        for (i, twin) in twins.iter().enumerate() {
+            if i == base {
+                continue;
+            }
+            assert!(
+                matches!(
+                    twins::find_replacement_filtered(&twin.replacement, &twins, &cfg, filter),
+                    twins::MatchOutcome::Filtered
+                ),
+                "{} should be filtered",
+                twin.name
+            );
+        }
+    }
+
+    #[test]
+    fn replaces_gloss_pixel_shader() {
+        let cfg = Config::default();
+        let gloss_twins = gloss::load();
+        let runtime = Runtime::from_config(&cfg);
+        let target = gloss_twins
+            .iter()
+            .find(|t| t.name == "GXLightAcc_DPointLight1")
+            .unwrap();
+        // 伪造带 ILDN 名称的原版 PS
+        let name = r"GR\WIN_D3D12_Pdb\Renderer\Filter\GXLightAcc_DPointLight1.ppo";
+        let len = target.original_len as usize;
+        let mut fake = vec![0u8; len];
+        fake[0..4].copy_from_slice(b"DXBC");
+        fake[20..24].copy_from_slice(&1u32.to_le_bytes());
+        fake[24..28].copy_from_slice(&((len - 8) as u32).to_le_bytes());
+        fake[28..32].copy_from_slice(&9u32.to_le_bytes());
+        let chunk_off = 32 + 36;
+        for j in 0..9 {
+            fake[32 + j * 4..36 + j * 4].copy_from_slice(&(chunk_off as u32).to_le_bytes());
+        }
+        let chunk_size = (8 + name.len() + 1) as u32;
+        fake[chunk_off..chunk_off + 4].copy_from_slice(b"ILDN");
+        fake[chunk_off + 4..chunk_off + 8].copy_from_slice(&chunk_size.to_le_bytes());
+        fake[chunk_off + 8..chunk_off + 8 + name.len()].copy_from_slice(name.as_bytes());
+
+        let mut ps_desc = ShaderDesc {
+            code: fake.as_ptr(),
+            code_size: fake.len(),
+            entry_point: std::ptr::null(),
+            spec_constants: 0,
+            spec_constant_ids: std::ptr::null(),
+            spec_constant_values: std::ptr::null(),
+        };
+        let subobjects = [PipelineSubobject {
+            ty: PIPELINE_SUBOBJECT_PIXEL_SHADER,
+            count: 1,
+            data: &mut ps_desc as *mut ShaderDesc as *mut c_void,
+        }];
+        let empty: Vec<Twin> = Vec::new();
+        let filter = MatchFilter::from_config(&cfg);
+        assert!(unsafe {
+            replace_ps(
+                1,
+                subobjects.as_ptr(),
+                &cfg,
+                &empty,
+                &gloss_twins,
+                filter,
+                true,
+                true,
+                &runtime,
+            )
+        });
+        assert_eq!(ps_desc.code_size, target.replacement_len as usize);
+        assert_eq!(runtime.stats.lock().unwrap().gloss_replaced, 1);
     }
 }

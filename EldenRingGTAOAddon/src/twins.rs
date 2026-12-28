@@ -46,6 +46,21 @@ fn u32_at(data: &[u8], off: usize) -> Option<u32> {
     Some(u32::from_le_bytes(bytes.try_into().ok()?))
 }
 
+/// 语义变体位：与中文面板勾选顺序一致。
+/// bit0=基础 AO(ScreenSpaceAO2), bit1=带法线(WithNormal),
+/// bit2=重投影(ReProj), bit3=带法线+重投影(WithNormalReProj)。
+pub fn variant_bit(name: &str) -> u8 {
+    if name.contains("WithNormalReProj") {
+        1 << 3
+    } else if name.contains("WithNormal") {
+        1 << 1
+    } else if name.contains("ReProj") {
+        1 << 2
+    } else {
+        1 << 0
+    }
+}
+
 /// Walk DXBC chunks and return (ILDN text, HASH tail, STAT contains AO constants).
 pub fn dxbc_info(blob: &[u8]) -> Option<(Option<Vec<u8>>, Option<[u8; 8]>, bool)> {
     if blob.len() < 32 || &blob[0..4] != b"DXBC" {
@@ -85,7 +100,7 @@ pub fn dxbc_info(blob: &[u8]) -> Option<(Option<Vec<u8>>, Option<[u8; 8]>, bool)
     Some((ildn, hash_tail, has_ao_constants))
 }
 
-fn name_from_ildn(ildn: Option<&[u8]>, fallback: &str) -> String {
+pub(crate) fn name_from_ildn(ildn: Option<&[u8]>, fallback: &str) -> String {
     let Some(ildn) = ildn else {
         return fallback.to_string();
     };
@@ -100,7 +115,7 @@ fn name_from_ildn(ildn: Option<&[u8]>, fallback: &str) -> String {
     }
 }
 
-fn parse_table(data: &[u8], label: &str) -> Vec<Twin> {
+pub(crate) fn parse_table(data: &[u8], label: &str) -> Vec<Twin> {
     let mut result = Vec::new();
     if data.len() < 16 || &data[5..8] != b"TW1" {
         logger::log(&format!("[gtao-rs] {} bad header magic", label));
@@ -128,7 +143,13 @@ fn parse_table(data: &[u8], label: &str) -> Vec<Twin> {
         }
         let (ildn, hash_tail, _) = dxbc_info(blob).unwrap_or((None, None, false));
         let name = name_from_ildn(ildn.as_deref(), AO_NAMES.get(i).copied().unwrap_or("UnknownAO"));
-        let hash_tail = hash_tail.unwrap_or(AO_HASH_TAIL[i.min(3)]);
+        let hash_tail = hash_tail.unwrap_or_else(|| {
+            if label.contains("gtao") && i < AO_HASH_TAIL.len() {
+                AO_HASH_TAIL[i]
+            } else {
+                [0u8; 8]
+            }
+        });
         result.push(Twin {
             key,
             replacement: blob.to_vec(),
@@ -266,7 +287,7 @@ pub fn find_replacement_filtered<'a>(
     let Some(twin) = twins.get(idx) else {
         return MatchOutcome::NotAo;
     };
-    if filter.variant_mask & (1 << (idx.min(7))) == 0 {
+    if filter.variant_mask & variant_bit(&twin.name) == 0 {
         return MatchOutcome::Filtered;
     }
 
