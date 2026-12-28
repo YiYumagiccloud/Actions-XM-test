@@ -8,7 +8,9 @@
 //!   sizeof(api::pipeline_subobject)        = 16
 //! All functions are resolved via GetProcAddress on the ReShade module.
 
-use std::ffi::{c_char, c_int, c_void, CStr};
+use std::ffi::{c_char, c_int, c_void};
+#[cfg(target_os = "windows")]
+use std::ffi::CStr;
 use std::sync::OnceLock;
 
 pub const RESHADE_API_VERSION: u32 = 20;
@@ -45,6 +47,8 @@ type UnregisterEventForAddonFn = extern "system" fn(*mut c_void, u32, *mut c_voi
 type LogMessageFn = extern "system" fn(*mut c_void, c_int, *const c_char);
 type RegisterOverlayFn = extern "system" fn(*const c_char, *mut c_void);
 type UnregisterOverlayFn = extern "system" fn(*const c_char, *mut c_void);
+type RegisterOverlayForAddonFn = extern "system" fn(*mut c_void, *const c_char, *mut c_void);
+type UnregisterOverlayForAddonFn = extern "system" fn(*mut c_void, *const c_char, *mut c_void);
 pub type ImGuiTableFn = extern "system" fn(u32) -> *const c_void;
 
 struct Api {
@@ -55,6 +59,8 @@ struct Api {
     log_message: LogMessageFn,
     register_overlay: Option<RegisterOverlayFn>,
     unregister_overlay: Option<UnregisterOverlayFn>,
+    register_overlay_for_addon: Option<RegisterOverlayForAddonFn>,
+    unregister_overlay_for_addon: Option<UnregisterOverlayForAddonFn>,
     imgui_table: Option<ImGuiTableFn>,
 }
 
@@ -104,6 +110,16 @@ fn bind(reshade_module: *mut c_void) -> Option<&'static Api> {
                 .map(|p| unsafe { from_proc(p) }),
             unregister_overlay: proc(reshade_module, "ReShadeUnregisterOverlay\0")
                 .map(|p| unsafe { from_proc(p) }),
+            register_overlay_for_addon: proc(
+                reshade_module,
+                "ReShadeRegisterOverlayForAddon\0",
+            )
+            .map(|p| unsafe { from_proc(p) }),
+            unregister_overlay_for_addon: proc(
+                reshade_module,
+                "ReShadeUnregisterOverlayForAddon\0",
+            )
+            .map(|p| unsafe { from_proc(p) }),
             imgui_table: proc(reshade_module, "ReShadeGetImGuiFunctionTable\0")
                 .map(|p| unsafe { from_proc(p) }),
         })
@@ -136,7 +152,8 @@ pub fn unregister_event(module: *mut c_void, event: u32, callback: *mut c_void) 
     }
 }
 
-/// 注册插件设置页；title 为 null 时嵌入 ReShade「插件」标签页的本插件名下。
+/// 注册插件设置页；title 为 null 时嵌入 ReShade「插件」标签页的本插件名下，
+/// title 非 null 时按 RenoDX 的做法注册一个独立的命名窗口。
 pub fn register_overlay(title: *const c_char, callback: *mut c_void) -> bool {
     if let Some(api) = API.get().and_then(|a| a.as_ref()) {
         if let Some(func) = api.register_overlay {
@@ -153,6 +170,43 @@ pub fn unregister_overlay(title: *const c_char, callback: *mut c_void) {
             func(title, callback);
         }
     }
+}
+
+/// 显式携带插件模块句柄注册 overlay（等价 RenoDX 经 SDK 的调用路径）。
+pub fn register_overlay_for_addon(
+    module: *mut c_void,
+    title: *const c_char,
+    callback: *mut c_void,
+) -> bool {
+    if let Some(api) = API.get().and_then(|a| a.as_ref()) {
+        if let Some(func) = api.register_overlay_for_addon {
+            func(module, title, callback);
+            return true;
+        }
+        return register_overlay(title, callback);
+    }
+    false
+}
+
+pub fn unregister_overlay_for_addon(
+    module: *mut c_void,
+    title: *const c_char,
+    callback: *mut c_void,
+) {
+    if let Some(api) = API.get().and_then(|a| a.as_ref()) {
+        if let Some(func) = api.unregister_overlay_for_addon {
+            func(module, title, callback);
+        } else {
+            unregister_overlay(title, callback);
+        }
+    }
+}
+
+pub fn overlay_api_available() -> bool {
+    API.get()
+        .and_then(|a| a.as_ref())
+        .map(|a| a.register_overlay.is_some() || a.register_overlay_for_addon.is_some())
+        .unwrap_or(false)
 }
 
 pub fn imgui_function_table() -> Option<ImGuiTableFn> {

@@ -13,7 +13,7 @@ mod twins;
 
 use std::ffi::{c_void, CString};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::OnceLock;
 
 use config::{Config, PROFILE_ALL, PROFILE_CUSTOM, PROFILE_HIGH_ONLY};
@@ -31,6 +31,7 @@ struct State {
 static STATE: OnceLock<State> = OnceLock::new();
 static ADDON_MODULE: OnceLock<usize> = OnceLock::new();
 static SAVED_AT: AtomicU32 = AtomicU32::new(0);
+static OVERLAY_SEEN: AtomicBool = AtomicBool::new(false);
 
 #[cfg(target_os = "windows")]
 fn module_dir(module: *mut c_void) -> PathBuf {
@@ -68,11 +69,8 @@ pub extern "system" fn AddonInit(addon: *mut c_void, reshade: *mut c_void) -> bo
     let dir = module_dir(addon);
     let config = Config::load(&dir);
     logger::init(&config.log_path, config.logging, addon);
-    if let Some(func) = reshade::imgui_function_table() {
-        unsafe {
-            imgui::bind(Some(func));
-        }
-    }
+    let imgui_func = reshade::imgui_function_table();
+    let imgui_bound = unsafe { imgui::bind(imgui_func) };
     let twins = twins::load_twins(&config, &dir);
     let runtime = Runtime::from_config(&config);
 
@@ -84,6 +82,13 @@ pub extern "system" fn AddonInit(addon: *mut c_void, reshade: *mut c_void) -> bo
         config.variant_mask,
         twins.len(),
         reshade::EVENT_CREATE_PIPELINE
+    ));
+    logger::log(&format!(
+        "[gtao-addon] ui: overlay_api={} imgui_export={} imgui_table={} ready={}",
+        reshade::overlay_api_available(),
+        imgui_func.is_some(),
+        imgui::bound_version(),
+        imgui_bound
     ));
 
     let _ = STATE.set(State {
@@ -97,14 +102,29 @@ pub extern "system" fn AddonInit(addon: *mut c_void, reshade: *mut c_void) -> bo
         reshade::EVENT_CREATE_PIPELINE,
         on_create_pipeline as *mut c_void,
     );
-    // title = null：嵌入 ReShade「插件」页，本插件名下显示中文设置区。
-    reshade::register_overlay(std::ptr::null(), on_overlay as *mut c_void);
+    // 参考 RenoDX：注册独立命名窗口，按 Home 打开 ReShade 后直接可见；
+    // 同时保留 title = null，使「插件」页本插件条目下也有同一套设置。
+    let named_ok = reshade::register_overlay_for_addon(
+        addon,
+        cz!("GTAO 环境光遮蔽 - 性能调优").as_ptr(),
+        on_overlay as *mut c_void,
+    );
+    let settings_ok = reshade::register_overlay(std::ptr::null(), on_overlay as *mut c_void);
+    logger::log(&format!(
+        "[gtao-addon] ui: named_overlay={} settings_overlay={} (按 Home 打开 ReShade 界面)",
+        named_ok, settings_ok
+    ));
     true
 }
 
 /// ReShade add-on 卸载入口：void AddonUninit(HMODULE addon, HMODULE reshade)。
 #[no_mangle]
 pub extern "system" fn AddonUninit(addon: *mut c_void, _reshade: *mut c_void) {
+    reshade::unregister_overlay_for_addon(
+        addon,
+        cz!("GTAO 环境光遮蔽 - 性能调优").as_ptr(),
+        on_overlay as *mut c_void,
+    );
     reshade::unregister_overlay(std::ptr::null(), on_overlay as *mut c_void);
     reshade::unregister_event(
         addon,
@@ -200,6 +220,13 @@ fn txt(s: &str) {
 /// ReShade 设置页回调：void (api::effect_runtime *runtime)。
 /// ReShade 已在外层 BeginChild 中，因此这里只绘制控件。
 unsafe extern "system" fn on_overlay(_runtime: *mut c_void) {
+    if !OVERLAY_SEEN.swap(true, Ordering::Relaxed) {
+        logger::log(&format!(
+            "[gtao-addon] overlay callback fired (imgui_table={}, ready={})",
+            imgui::bound_version(),
+            imgui::available()
+        ));
+    }
     if !imgui::available() {
         return;
     }
@@ -208,7 +235,7 @@ unsafe extern "system" fn on_overlay(_runtime: *mut c_void) {
     };
     let s = &state.runtime.settings;
 
-    imgui::text(cz!("环境光遮蔽增强（GTAO）— 中文性能调优"));
+    imgui::text(cz!("环境光遮蔽增强（GTAO）—— 中文性能调优面板"));
     imgui::separator();
 
     let mut enabled = s.enabled.load(Ordering::Relaxed);
