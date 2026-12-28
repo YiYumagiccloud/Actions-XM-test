@@ -123,13 +123,15 @@ pub(crate) fn parse_table(data: &[u8], label: &str) -> Vec<Twin> {
     }
     let version = u32_at(data, 8).unwrap_or(0);
     let count = u32_at(data, 12).unwrap_or(0) as usize;
-    if version == 0 || version > 2 || count == 0 || count > 1024 || data.len() < 16 + count * 28 {
+    // v1 记录 28 字节（GTAO/Gloss），v2（POM）记录 32 字节，多一个保留 u32。
+    let record_size = if version >= 2 { 32 } else { 28 };
+    if version == 0 || version > 2 || count == 0 || count > 1024 || data.len() < 16 + count * record_size {
         logger::log(&format!("[ERRE] {} invalid table (v={} count={})", label, version, count));
         return result;
     }
 
     for i in 0..count {
-        let base = 16 + i * 28;
+        let base = 16 + i * record_size;
         let mut key = [0u8; 16];
         key.copy_from_slice(&data[base..base + 16]);
         let offset = u32_at(data, base + 16).unwrap_or(0) as usize;

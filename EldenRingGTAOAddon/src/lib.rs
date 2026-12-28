@@ -12,6 +12,7 @@ mod config;
 mod gloss;
 mod imgui;
 mod logger;
+mod pom;
 mod reshade;
 mod settings;
 mod shadow;
@@ -76,6 +77,7 @@ pub extern "system" fn AddonInit(addon: *mut c_void, reshade: *mut c_void) -> bo
     let dir = module_dir(addon);
     let config = Config::load(&dir);
     logger::init(&config.log_path, config.logging, addon);
+    pom::init(&config);
     let imgui_func = reshade::imgui_function_table();
     let imgui_bound = unsafe { imgui::bind(imgui_func) };
     let twins = twins::load_twins(&config, &dir);
@@ -135,6 +137,7 @@ pub extern "system" fn AddonInit(addon: *mut c_void, reshade: *mut c_void) -> bo
         shadow::EVENT_CREATE_RESOURCE_VIEW,
         on_create_resource_view as *mut c_void,
     );
+    pom::register_events(addon);
     // 参考 RenoDX：注册独立命名窗口，按 Home 打开 ReShade 后直接可见；
     // 同时保留 title = null，使「插件」页本插件条目下也有同一套设置。
     let named_ok = reshade::register_overlay_for_addon(
@@ -159,6 +162,7 @@ pub extern "system" fn AddonUninit(addon: *mut c_void, _reshade: *mut c_void) {
         on_overlay as *mut c_void,
     );
     reshade::unregister_overlay(std::ptr::null(), on_overlay as *mut c_void);
+    pom::unregister_events(addon);
     for (event, cb) in [
         (reshade::EVENT_CREATE_PIPELINE, on_create_pipeline as *mut c_void),
         (shadow::EVENT_CREATE_RESOURCE, on_create_resource as *mut c_void),
@@ -215,10 +219,11 @@ unsafe extern "system" fn on_create_resource_view(
 ///       uint32_t subobject_count, const api::pipeline_subobject *subobjects)
 unsafe extern "system" fn on_create_pipeline(
     _device: *mut c_void,
-    _layout: u64,
+    layout: u64,
     subobject_count: u32,
     subobjects: *const PipelineSubobject,
 ) -> bool {
+    pom::clear_pending();
     // 阴影增强不依赖 GTAO 总开关。
     let mut modified = shadow::on_create_pipeline(subobject_count, subobjects);
 
@@ -243,6 +248,8 @@ unsafe extern "system" fn on_create_pipeline(
         s.gloss.load(Ordering::Relaxed),
         &state.runtime,
     ) {
+        modified = true;
+    } else if pom::try_replace(layout, subobject_count, subobjects) {
         modified = true;
     }
     modified
@@ -467,6 +474,20 @@ unsafe extern "system" fn on_overlay(_runtime: *mut c_void) {
     if imgui::is_item_hovered() {
         imgui::tooltip(cz!("覆盖 depth-only 管线的光栅化剔除模式；默认不修改"));
     }
+    imgui::spacing();
+
+    // ---------------- POM 视差材质（实验性） ----------------
+    imgui::text(cz!("【POM 视差材质（实验性）】"));
+    let mut pom_on = s.pom.load(Ordering::Relaxed);
+    if imgui::checkbox(cz!("启用 POM 固定材质测试（重启生效）"), &mut pom_on) {
+        s.pom.store(pom_on, Ordering::Relaxed);
+    }
+    if imgui::is_item_hovered() {
+        imgui::tooltip(cz!(
+            "替换 G-buffer 材质像素着色器并扩展根签名；属于可行性验证功能，修改后需重启游戏"
+        ));
+    }
+    txt(&pom::status_line());
     imgui::spacing();
 
     // ---------------- 日志与保存 ----------------
