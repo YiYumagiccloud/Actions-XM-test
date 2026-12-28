@@ -118,13 +118,13 @@ pub(crate) fn name_from_ildn(ildn: Option<&[u8]>, fallback: &str) -> String {
 pub(crate) fn parse_table(data: &[u8], label: &str) -> Vec<Twin> {
     let mut result = Vec::new();
     if data.len() < 16 || &data[5..8] != b"TW1" {
-        logger::log(&format!("[gtao-rs] {} bad header magic", label));
+        logger::log(&format!("[ERRE] {} bad header magic", label));
         return result;
     }
     let version = u32_at(data, 8).unwrap_or(0);
     let count = u32_at(data, 12).unwrap_or(0) as usize;
     if version == 0 || version > 2 || count == 0 || count > 1024 || data.len() < 16 + count * 28 {
-        logger::log(&format!("[gtao-rs] {} invalid table (v={} count={})", label, version, count));
+        logger::log(&format!("[ERRE] {} invalid table (v={} count={})", label, version, count));
         return result;
     }
 
@@ -159,7 +159,7 @@ pub(crate) fn parse_table(data: &[u8], label: &str) -> Vec<Twin> {
             hash_tail,
         });
         logger::log(&format!(
-            "[gtao-rs] twin[{}] key={:02x?} name={} dxbc={} bytes, vanilla={} bytes",
+            "[ERRE] twin[{}] key={:02x?} name={} dxbc={} bytes, vanilla={} bytes",
             i, key, result[i].name, replacement_len, original_len
         ));
     }
@@ -172,13 +172,13 @@ pub fn load_twins(cfg: &Config, dll_dir: &Path) -> Vec<Twin> {
         let path = dll_dir.join(file);
         match std::fs::read(&path) {
             Ok(data) => {
-                logger::log(&format!("[gtao-rs] loading external twin table '{}'", file));
+                logger::log(&format!("[ERRE] loading external twin table '{}'", file));
                 let twins = parse_table(&data, &file);
                 if !twins.is_empty() {
                     return twins;
                 }
             }
-            Err(e) => logger::log(&format!("[gtao-rs] cannot read '{}': {}", file, e)),
+            Err(e) => logger::log(&format!("[ERRE] cannot read '{}': {}", file, e)),
         }
     }
     parse_table(TWINS_BIN, "embedded er_gtao_twins.bin")
@@ -267,7 +267,7 @@ pub fn find_replacement_filtered<'a>(
 
     let idx = if let Some(i) = idx_by_name.or(idx_by_hash) {
         logger::log(&format!(
-            "[gtao-rs] matched variant {} by {}",
+            "[ERRE] matched variant {} by {}",
             i,
             if idx_by_name.is_some() { "ILDN name" } else { "DXBC HASH" }
         ));
@@ -304,7 +304,7 @@ pub fn find_replacement_filtered<'a>(
     }
 
     logger::log(&format!(
-        "[gtao-rs] replace PS len={} variant={} -> {} ({} bytes)",
+        "[ERRE] replace PS len={} variant={} -> {} ({} bytes)",
         ps.len(),
         idx,
         twin.name,

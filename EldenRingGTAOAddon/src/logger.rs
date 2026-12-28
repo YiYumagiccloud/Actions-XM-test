@@ -1,4 +1,4 @@
-//! Dependency-free append-only logger: writes to gtao_addon.log and forwards
+//! Dependency-free append-only logger: writes to ERRE.log and forwards
 //! to ReShade's own log so hits are visible in ReShade.log as well.
 
 use std::ffi::c_void;

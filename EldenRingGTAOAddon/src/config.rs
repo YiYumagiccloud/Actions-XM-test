@@ -1,4 +1,4 @@
-//! 从 addon 同目录的 `gtao.ini` 读取初始配置，并支持由中文设置面板写回。
+//! 从 addon 同目录的 `ERRE.ini` 读取初始配置，并支持由中文设置面板写回。
 //!
 //! 同时兼容 FSS `NativeDLSS.ini` 的 `[Graphics]` 键名（RemoveGlossClamp、
 //! ShadowDepth32、ShadowDepthBiasScale、ShadowCasterCull）。
@@ -20,7 +20,7 @@ pub struct Config {
     pub verify_ao_signature: bool,
     /// 兼容旧配置：非严格模式下的长度匹配开关。
     pub match_by_length: bool,
-    /// 追加诊断日志到 `gtao_addon.log`（默认关闭，需要排查时在面板或 ini 中开启）。
+    /// 追加诊断日志到 `ERRE.log`（默认关闭，需要排查时在面板或 ini 中开启）。
     pub logging: bool,
     pub log_path: PathBuf,
     /// 外部 twin 表（与 `ER**TW1` 格式一致），用于替换其它 AO pass。
@@ -73,7 +73,7 @@ impl Default for Config {
             verify_ao_signature: true,
             match_by_length: true,
             logging: false,
-            log_path: PathBuf::from("gtao_addon.log"),
+            log_path: PathBuf::from("ERRE.log"),
             twins_file: None,
             remove_gloss_clamp: true,
             shadow_depth32: false,
@@ -84,7 +84,7 @@ impl Default for Config {
 }
 
 pub fn ini_path(dll_dir: &Path) -> PathBuf {
-    dll_dir.join("gtao.ini")
+    dll_dir.join("ERRE.ini")
 }
 
 fn parse_bool(value: &str) -> bool {
@@ -158,12 +158,12 @@ fn parse_ini(dll_dir: &Path, cfg: &mut Config) {
 impl Config {
     pub fn load(dll_dir: &Path) -> Self {
         let mut cfg = Self::default();
-        cfg.log_path = dll_dir.join("gtao_addon.log");
+        cfg.log_path = dll_dir.join("ERRE.log");
         parse_ini(dll_dir, &mut cfg);
         cfg
     }
 
-    /// 将面板当前设置写回 `gtao.ini`，保留其它段和注释。
+    /// 将面板当前设置写回 `ERRE.ini`，保留其它段和注释。
     pub fn save(&self, dll_dir: &Path, profile: i32) -> std::io::Result<()> {
         let path = ini_path(dll_dir);
         let existing = fs::read_to_string(&path).unwrap_or_default();

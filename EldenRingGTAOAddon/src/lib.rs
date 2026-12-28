@@ -83,7 +83,7 @@ pub extern "system" fn AddonInit(addon: *mut c_void, reshade: *mut c_void) -> bo
     let runtime = Runtime::from_config(&config);
 
     logger::log(&format!(
-        "[gtao-addon] init: enabled={} exact_twin_length={} min_vanilla_bytes={} variant_mask=0x{:02x} variants={} gloss={} remove_gloss_clamp={} shadow32={} bias_scale={:.2} cull={}",
+        "[ERRE] init: enabled={} exact_twin_length={} min_vanilla_bytes={} variant_mask=0x{:02x} variants={} gloss={} remove_gloss_clamp={} shadow32={} bias_scale={:.2} cull={}",
         config.enabled,
         config.exact_twin_length,
         config.min_vanilla_bytes,
@@ -96,7 +96,7 @@ pub extern "system" fn AddonInit(addon: *mut c_void, reshade: *mut c_void) -> bo
         config.shadow_caster_cull,
     ));
     logger::log(&format!(
-        "[gtao-addon] ui: overlay_api={} imgui_export={} imgui_table={} ready={}",
+        "[ERRE] ui: overlay_api={} imgui_export={} imgui_table={} ready={}",
         reshade::overlay_api_available(),
         imgui_func.is_some(),
         imgui::bound_version(),
@@ -144,7 +144,7 @@ pub extern "system" fn AddonInit(addon: *mut c_void, reshade: *mut c_void) -> bo
     );
     let settings_ok = reshade::register_overlay(std::ptr::null(), on_overlay as *mut c_void);
     logger::log(&format!(
-        "[gtao-addon] ui: named_overlay={} settings_overlay={} (按 Home 打开 ReShade 界面)",
+        "[ERRE] ui: named_overlay={} settings_overlay={} (按 Home 打开 ReShade 界面)",
         named_ok, settings_ok
     ));
     true
@@ -172,7 +172,7 @@ pub extern "system" fn AddonUninit(addon: *mut c_void, _reshade: *mut c_void) {
         reshade::unregister_event(addon, event, cb);
     }
     reshade::unregister_addon(addon);
-    logger::log("[gtao-addon] unloaded");
+    logger::log("[ERRE] unloaded");
 }
 
 /// bool (device, desc&, initial_data, initial_state)
@@ -287,7 +287,7 @@ unsafe fn replace_ps(
                 desc.code_size = replacement.len();
                 runtime.record_gloss_hit();
                 logger::log(&format!(
-                    "[gtao-addon] replaced gloss PS ({} -> {} bytes) via create_pipeline",
+                    "[ERRE] replaced gloss PS ({} -> {} bytes) via create_pipeline",
                     ps.len(),
                     replacement.len()
                 ));
@@ -305,7 +305,7 @@ unsafe fn replace_ps(
                 let label = gtao.get(idx).map(|t| t.name.as_str());
                 runtime.record_hit(ps.len() as u32, true, label);
                 logger::log(&format!(
-                    "[gtao-addon] replaced PS ({} -> {} bytes, variant={}) via create_pipeline",
+                    "[ERRE] replaced PS ({} -> {} bytes, variant={}) via create_pipeline",
                     ps.len(),
                     replacement.len(),
                     label.unwrap_or("?")
@@ -331,7 +331,7 @@ fn txt(s: &str) {
 unsafe extern "system" fn on_overlay(_runtime: *mut c_void) {
     if !OVERLAY_SEEN.swap(true, Ordering::Relaxed) {
         logger::log(&format!(
-            "[gtao-addon] overlay callback fired (imgui_table={}, ready={})",
+            "[ERRE] overlay callback fired (imgui_table={}, ready={})",
             imgui::bound_version(),
             imgui::available()
         ));
@@ -471,7 +471,7 @@ unsafe extern "system" fn on_overlay(_runtime: *mut c_void) {
 
     // ---------------- 日志与保存 ----------------
     let mut logging = s.logging.load(Ordering::Relaxed);
-    if imgui::checkbox(cz!("写入详细日志（gtao_addon.log）"), &mut logging) {
+    if imgui::checkbox(cz!("写入详细日志（ERRE.log）"), &mut logging) {
         s.logging.store(logging, Ordering::Relaxed);
         let module = ADDON_MODULE.get().copied().unwrap_or(0) as *mut c_void;
         logger::init(&state.config.log_path, logging, module);
@@ -481,9 +481,9 @@ unsafe extern "system" fn on_overlay(_runtime: *mut c_void) {
         match state.runtime.save(&state.config, &state.dir) {
             Ok(()) => {
                 SAVED_AT.store(1, Ordering::Relaxed);
-                logger::log("[gtao-addon] 设置已保存到 gtao.ini");
+                logger::log("[ERRE] 设置已保存到 ERRE.ini");
             }
-            Err(e) => logger::log(&format!("[gtao-addon] 保存 gtao.ini 失败: {}", e)),
+            Err(e) => logger::log(&format!("[ERRE] 保存 ERRE.ini 失败: {}", e)),
         }
     }
     if SAVED_AT.swap(0, Ordering::Relaxed) != 0 {

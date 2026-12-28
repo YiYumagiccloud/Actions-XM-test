@@ -36,7 +36,7 @@ jobs:
       run: |
         mkdir -p output
         cp EldenRingGTAOAddon/target/x86_64-pc-windows-gnu/release/erre_addon64.dll output/ERRE.addon64
-        cp EldenRingGTAOAddon/gtao.ini output/gtao.ini
+        cp EldenRingGTAOAddon/ERRE.ini output/ERRE.ini
         cp EldenRingGTAOAddon/assets/er_gtao_twins.bin output/er_gtao_twins.bin
         ls -la output/
         x86_64-w64-mingw32-objdump -p output/ERRE.addon64 | grep -A5 '\[Ordinal/Name Pointer\] Table'
@@ -47,5 +47,5 @@ jobs:
         name: ERRE-Addon64
         path: |
           output/ERRE.addon64
-          output/gtao.ini
+          output/ERRE.ini
           output/er_gtao_twins.bin
