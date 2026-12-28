@@ -1,0 +1,19 @@
+[package]
+name = "EldenRingGTAOAddon"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Builds gtao_addon64.dll, renamed to gtao.addon64 for ReShade 6
+# (full add-on support build, RESHADE_ADDON >= 2).
+# Uses only the official ReShade Add-on API: addon_event::create_pipeline.
+[lib]
+name = "gtao_addon64"
+crate-type = ["cdylib"]
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+opt-level = 2
+panic = "abort"
