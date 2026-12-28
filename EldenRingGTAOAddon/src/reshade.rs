@@ -43,6 +43,9 @@ type UnregisterAddonFn = extern "system" fn(*mut c_void);
 type RegisterEventForAddonFn = extern "system" fn(*mut c_void, u32, *mut c_void);
 type UnregisterEventForAddonFn = extern "system" fn(*mut c_void, u32, *mut c_void);
 type LogMessageFn = extern "system" fn(*mut c_void, c_int, *const c_char);
+type RegisterOverlayFn = extern "system" fn(*const c_char, *mut c_void);
+type UnregisterOverlayFn = extern "system" fn(*const c_char, *mut c_void);
+pub type ImGuiTableFn = extern "system" fn(u32) -> *const c_void;
 
 struct Api {
     register_addon: RegisterAddonFn,
@@ -50,6 +53,9 @@ struct Api {
     register_event: RegisterEventForAddonFn,
     unregister_event: UnregisterEventForAddonFn,
     log_message: LogMessageFn,
+    register_overlay: Option<RegisterOverlayFn>,
+    unregister_overlay: Option<UnregisterOverlayFn>,
+    imgui_table: Option<ImGuiTableFn>,
 }
 
 static API: OnceLock<Option<Api>> = OnceLock::new();
@@ -94,6 +100,12 @@ fn bind(reshade_module: *mut c_void) -> Option<&'static Api> {
                 from_proc(proc(reshade_module, "ReShadeUnregisterEventForAddon\0")?)
             },
             log_message: unsafe { from_proc(proc(reshade_module, "ReShadeLogMessage\0")?) },
+            register_overlay: proc(reshade_module, "ReShadeRegisterOverlay\0")
+                .map(|p| unsafe { from_proc(p) }),
+            unregister_overlay: proc(reshade_module, "ReShadeUnregisterOverlay\0")
+                .map(|p| unsafe { from_proc(p) }),
+            imgui_table: proc(reshade_module, "ReShadeGetImGuiFunctionTable\0")
+                .map(|p| unsafe { from_proc(p) }),
         })
     })
     .as_ref()
@@ -122,6 +134,29 @@ pub fn unregister_event(module: *mut c_void, event: u32, callback: *mut c_void) 
     if let Some(api) = API.get().and_then(|a| a.as_ref()) {
         (api.unregister_event)(module, event, callback);
     }
+}
+
+/// 注册插件设置页；title 为 null 时嵌入 ReShade「插件」标签页的本插件名下。
+pub fn register_overlay(title: *const c_char, callback: *mut c_void) -> bool {
+    if let Some(api) = API.get().and_then(|a| a.as_ref()) {
+        if let Some(func) = api.register_overlay {
+            func(title, callback);
+            return true;
+        }
+    }
+    false
+}
+
+pub fn unregister_overlay(title: *const c_char, callback: *mut c_void) {
+    if let Some(api) = API.get().and_then(|a| a.as_ref()) {
+        if let Some(func) = api.unregister_overlay {
+            func(title, callback);
+        }
+    }
+}
+
+pub fn imgui_function_table() -> Option<ImGuiTableFn> {
+    API.get().and_then(|a| a.as_ref()).and_then(|a| a.imgui_table)
 }
 
 pub fn log_message(module: *mut c_void, msg: &str) {

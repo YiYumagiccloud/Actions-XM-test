@@ -32,6 +32,7 @@ const AO_HASH_TAIL: [[u8; 8]; 4] = [
 ];
 
 pub struct Twin {
+    #[allow(dead_code)]
     pub key: [u8; 16],
     pub replacement: Vec<u8>,
     pub replacement_len: u32,
@@ -177,14 +178,50 @@ fn name_index(ildn: &[u8], twins: &[Twin]) -> Option<usize> {
     best.map(|(i, _)| i)
 }
 
-/// Returns the replacement DXBC and the twin index if the PS matches a variant.
-pub fn find_replacement<'a>(
+/// 运行时匹配过滤条件（由中文设置面板控制）。
+#[derive(Clone, Copy)]
+pub struct MatchFilter {
+    /// 仅当原版着色器长度与 twin 表记录的 `original_len` 相符时才替换。
+    /// 这样可以跳过游戏低/中画质档的轻量 AO 变体，让游戏内 AO 质量选项恢复生效。
+    pub exact_twin_length: bool,
+    /// 自定义模式下的原版着色器最小字节数；0 表示不限。
+    pub min_vanilla_bytes: u32,
+    /// 四个变体的启用位掩码。
+    pub variant_mask: u8,
+    /// `exact_twin_length` 模式的字节容差。
+    pub length_tolerance: u32,
+}
+
+impl MatchFilter {
+    #[allow(dead_code)]
+    pub fn from_config(cfg: &Config) -> Self {
+        Self {
+            exact_twin_length: cfg.exact_twin_length,
+            min_vanilla_bytes: cfg.min_vanilla_bytes,
+            variant_mask: cfg.variant_mask,
+            length_tolerance: 32,
+        }
+    }
+}
+
+/// 匹配结果：替换 / 是 AO 但被过滤跳过 / 非 AO 着色器。
+pub enum MatchOutcome<'a> {
+    #[allow(dead_code)]
+    Replace(&'a [u8], usize),
+    Filtered,
+    NotAo,
+}
+
+/// Returns the replacement DXBC and the twin index if the PS matches a variant
+/// and passes the runtime filter.
+pub fn find_replacement_filtered<'a>(
     ps: &[u8],
     twins: &'a [Twin],
     cfg: &Config,
-) -> Option<(&'a [u8], usize)> {
+    filter: MatchFilter,
+) -> MatchOutcome<'a> {
     if ps.len() < 32 || &ps[0..4] != b"DXBC" {
-        return None;
+        return MatchOutcome::NotAo;
     }
     let (ildn, hash_tail, has_ao_constants) = dxbc_info(ps).unwrap_or((None, None, false));
     let idx_by_name = ildn.as_deref().and_then(|s| name_index(s, twins));
@@ -201,7 +238,10 @@ pub fn find_replacement<'a>(
             .unwrap_or(false);
 
     if cfg.verify_ao_signature && !is_ao {
-        return None;
+        return MatchOutcome::NotAo;
+    }
+    if !is_ao {
+        return MatchOutcome::NotAo;
     }
 
     let idx = if let Some(i) = idx_by_name.or(idx_by_hash) {
@@ -220,8 +260,28 @@ pub fn find_replacement<'a>(
         None
     };
 
-    let idx = idx?;
-    let twin = twins.get(idx)?;
+    let Some(idx) = idx else {
+        return MatchOutcome::NotAo;
+    };
+    let Some(twin) = twins.get(idx) else {
+        return MatchOutcome::NotAo;
+    };
+    if filter.variant_mask & (1 << (idx.min(7))) == 0 {
+        return MatchOutcome::Filtered;
+    }
+
+    // 关键：只替换 twin 表记录的原版高画质 AO 着色器，跳过低画质档。
+    if filter.exact_twin_length {
+        let tol = filter.length_tolerance as i64;
+        let matches_original = (twin.original_len as i64 - ps.len() as i64).abs() <= tol;
+        let matches_replacement = (twin.replacement_len as i64 - ps.len() as i64).abs() <= tol;
+        if !matches_original && !matches_replacement {
+            return MatchOutcome::Filtered;
+        }
+    } else if filter.min_vanilla_bytes > 0 && (ps.len() as u32) < filter.min_vanilla_bytes {
+        return MatchOutcome::Filtered;
+    }
+
     logger::log(&format!(
         "[gtao-rs] replace PS len={} variant={} -> {} ({} bytes)",
         ps.len(),
@@ -229,7 +289,19 @@ pub fn find_replacement<'a>(
         twin.name,
         twin.replacement.len()
     ));
-    Some((twin.replacement.as_slice(), idx))
+    MatchOutcome::Replace(twin.replacement.as_slice(), idx)
+}
+
+#[allow(dead_code)]
+pub fn find_replacement<'a>(
+    ps: &[u8],
+    twins: &'a [Twin],
+    cfg: &Config,
+) -> Option<(&'a [u8], usize)> {
+    match find_replacement_filtered(ps, twins, cfg, MatchFilter::from_config(cfg)) {
+        MatchOutcome::Replace(b, i) => Some((b, i)),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
