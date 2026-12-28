@@ -1,0 +1,18 @@
+[package]
+name = "EldenRingGTAO"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Builds d3d12.dll, a drop-in DirectX 12 proxy containing only the
+# visibility-bitmask GTAO replacement extracted from Elden Ring PC Remaster (FSS).
+[lib]
+name = "d3d12"
+crate-type = ["cdylib"]
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+opt-level = 2
+panic = "abort"

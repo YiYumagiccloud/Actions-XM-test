@@ -1,0 +1,47 @@
+name: 构建 EldenRingGTAO (Rust / 独立 GTAO)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'EldenRingGTAORust/**'
+      - '.github/workflows/EldenRingGTAO_build.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+
+    permissions:
+      contents: read
+
+    steps:
+    - name: 检出仓库
+      uses: actions/checkout@v4
+
+    - name: 安装 MinGW 与 Rust 工具链
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+        rustup toolchain install 1.99.1 --profile minimal --target x86_64-pc-windows-gnu --no-self-update
+
+    - name: 编译独立 GTAO 代理 DLL
+      run: |
+        cargo +1.99.1 build --release --manifest-path EldenRingGTAORust/Cargo.toml --target x86_64-pc-windows-gnu
+
+    - name: 准备产物并检查导出表
+      run: |
+        mkdir -p output
+        cp EldenRingGTAORust/target/x86_64-pc-windows-gnu/release/d3d12.dll output/d3d12.dll
+        cp EldenRingGTAORust/gtao.ini output/gtao.ini
+        cp EldenRingGTAORust/assets/er_gtao_twins.bin output/er_gtao_twins.bin
+        ls -la output/
+        x86_64-w64-mingw32-objdump -p output/d3d12.dll | grep -A25 'Export Table' || true
+
+    - name: 上传构建产物
+      uses: actions/upload-artifact@v4
+      with:
+        name: EldenRingGTAO-Rust
+        path: |
+          output/d3d12.dll
+          output/gtao.ini
+          output/er_gtao_twins.bin
