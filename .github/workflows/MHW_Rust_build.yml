@@ -1,0 +1,88 @@
+name: 构建 MHW 模组合集 (Rust)
+
+on:
+  # 纯手动触发：一次编译六个 MHW_*Rust 插件
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号（作为 Release 的 tag，例如 v1.0.0，实际发布为 <version>-mhw-rust）'
+        required: true
+        default: 'v1.0.0'
+        type: string
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    permissions:
+      contents: write
+
+    steps:
+    - name: 检出仓库
+      uses: actions/checkout@v4
+
+    - name: 安装 Rust 工具链
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: x86_64-pc-windows-msvc
+
+    - name: 编译六个 Rust DLL
+      shell: pwsh
+      run: |
+        $projects = @(
+          @{ Dir = 'MHW_DisableVolumeFogRust'; Lib = 'mhw_disable_volume_fog'; Out = 'MHW_DisableVolumeFog.dll' },
+          @{ Dir = 'MHW_EffectFixRust';        Lib = 'mhw_effect_fix';        Out = 'MHW_EffectFix.dll' },
+          @{ Dir = 'MHW_ParallelContactsRust'; Lib = 'mhw_parallel_contacts'; Out = 'MHW_ParallelContacts.dll' },
+          @{ Dir = 'MHW_ServerTimeRust';       Lib = 'mhw_server_time';       Out = 'MHW_ServerTime.dll' },
+          @{ Dir = 'MHW_SleepLimiterRust';     Lib = 'mhw_sleep_limiter';     Out = 'MHW_SleepLimiter.dll' },
+          @{ Dir = 'MHW_UnitLinesRust';        Lib = 'mhw_unit_lines';        Out = 'MHW_UnitLines.dll' }
+        )
+        New-Item -ItemType Directory -Force output | Out-Null
+        foreach ($p in $projects) {
+          Write-Host "Building $($p.Dir)..."
+          cargo build --release --target x86_64-pc-windows-msvc --manifest-path "$($p.Dir)\Cargo.toml"
+          if ($LASTEXITCODE -ne 0) { throw "Build failed: $($p.Dir)" }
+          $src = "$($p.Dir)\target\x86_64-pc-windows-msvc\release\$($p.Lib).dll"
+          if (-not (Test-Path $src)) { throw "Missing output: $src" }
+          Copy-Item $src "output\$($p.Out)" -Force
+        }
+        Get-ChildItem output\*.dll | Select-Object Name, Length
+
+    - name: 打包 ZIP
+      shell: pwsh
+      run: |
+        Compress-Archive -Path output\*.dll -DestinationPath "output\MHW_Plugins_Rust.zip" -Force
+        Get-Item "output\MHW_Plugins_Rust.zip" | Select-Object Name, Length
+
+    - name: 上传构建产物（Artifact）
+      uses: actions/upload-artifact@v4
+      with:
+        name: MHW-Plugins-Rust-DLL
+        path: |
+          output/*.dll
+          output/MHW_Plugins_Rust.zip
+        if-no-files-found: error
+
+    - name: 自动创建 Release 并上传 DLL
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: ${{ github.event.inputs.version }}-mhw-rust
+        name: MHW Plugins (Rust) ${{ github.event.inputs.version }}
+        body: |
+          六个 MHW 插件的 Rust 零依赖重写版，DLL 文件名与 C++ 版一致，可直接替换：
+
+          - `MHW_DisableVolumeFog.dll`
+          - `MHW_EffectFix.dll`
+          - `MHW_ParallelContacts.dll`（含 mhw-cpuopt 0.17/0.18 的接触守卫，守卫未就绪时自动关闭 contact pass）
+          - `MHW_ServerTime.dll`
+          - `MHW_SleepLimiter.dll`
+          - `MHW_UnitLines.dll`
+
+          各插件的日志写在 DLL 同目录的 `<插件名>.log`。
+        files: |
+          output/*.dll
+          output/MHW_Plugins_Rust.zip
+        generate_release_notes: true
+        target_commitish: ${{ github.sha }}
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
