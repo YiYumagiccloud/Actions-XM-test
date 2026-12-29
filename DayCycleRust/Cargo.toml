@@ -1,0 +1,21 @@
+[package]
+name = "DayCycle"
+version = "1.0.1"
+edition = "2021"
+description = "Elden Ring day/night cycle speed mod (EldenRingModLoader / ME3 compatible)"
+
+[lib]
+name = "DayCycle"
+crate-type = ["cdylib"]
+
+# fromsoftware-rs provides DLRF reflection lookup of the WorldAreaTime singleton.
+# Pinned to the same revision already used and verified by ERSFRust.
+[dependencies]
+eldenring = { git = "https://github.com/vswarte/fromsoftware-rs", rev = "57023153d786c4b13fe95d9170e6dcd9d35093ea" }
+fromsoftware-shared = { git = "https://github.com/vswarte/fromsoftware-rs", rev = "57023153d786c4b13fe95d9170e6dcd9d35093ea" }
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "unwind"
