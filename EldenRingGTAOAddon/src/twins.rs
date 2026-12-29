@@ -233,6 +233,26 @@ pub enum MatchOutcome<'a> {
     NotAo,
 }
 
+/// 记录被过滤的 AO 着色器（同一 variant + 长度只记一次），方便确认
+/// 游戏在哪个画质档实际加载了哪个变体。
+fn log_skip(idx: usize, len: usize, name: &str, reason: &str) {
+    use std::sync::Mutex;
+    static SEEN: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+    let Ok(mut seen) = SEEN.lock() else { return };
+    let key = (idx, len);
+    if seen.contains(&key) {
+        return;
+    }
+    if seen.len() < 64 {
+        seen.push(key);
+    }
+    drop(seen);
+    logger::log(&format!(
+        "[ERRE] skip PS len={} variant={} ({}) reason={}",
+        len, idx, name, reason
+    ));
+}
+
 /// Returns the replacement DXBC and the twin index if the PS matches a variant
 /// and passes the runtime filter.
 pub fn find_replacement_filtered<'a>(
@@ -288,6 +308,7 @@ pub fn find_replacement_filtered<'a>(
         return MatchOutcome::NotAo;
     };
     if filter.variant_mask & variant_bit(&twin.name) == 0 {
+        log_skip(idx, ps.len(), &twin.name, "mask");
         return MatchOutcome::Filtered;
     }
 
@@ -297,9 +318,11 @@ pub fn find_replacement_filtered<'a>(
         let matches_original = (twin.original_len as i64 - ps.len() as i64).abs() <= tol;
         let matches_replacement = (twin.replacement_len as i64 - ps.len() as i64).abs() <= tol;
         if !matches_original && !matches_replacement {
+            log_skip(idx, ps.len(), &twin.name, "length");
             return MatchOutcome::Filtered;
         }
     } else if filter.min_vanilla_bytes > 0 && (ps.len() as u32) < filter.min_vanilla_bytes {
+        log_skip(idx, ps.len(), &twin.name, "min_length");
         return MatchOutcome::Filtered;
     }
 
@@ -350,11 +373,35 @@ mod tests {
     #[test]
     fn matches_all_four_variants() {
         let twins = embedded();
-        let cfg = Config::default();
+        let mut cfg = Config::default();
+        cfg.variant_mask = 0x0f;
         for (i, twin) in twins.iter().enumerate() {
             let (replacement, idx) = find_replacement(&twin.replacement, &twins, &cfg).unwrap();
             assert_eq!(idx, i);
             assert_eq!(replacement, twin.replacement.as_slice());
+        }
+    }
+
+    #[test]
+    fn default_mask_only_replaces_highest_variant() {
+        let twins = embedded();
+        let cfg = Config::default();
+        assert_eq!(cfg.variant_mask, 0x08);
+        for (i, twin) in twins.iter().enumerate() {
+            let outcome = find_replacement_filtered(
+                &twin.replacement,
+                &twins,
+                &cfg,
+                MatchFilter::from_config(&cfg),
+            );
+            assert_eq!(
+                matches!(outcome, MatchOutcome::Replace(..)),
+                i == 0,
+                "variant {} ({}) should {}",
+                i,
+                twin.name,
+                if i == 0 { "replace" } else { "be filtered" }
+            );
         }
     }
 }

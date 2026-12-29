@@ -361,7 +361,7 @@ unsafe extern "system" fn on_overlay(_runtime: *mut c_void) {
 
     let mut profile = s.profile.load(Ordering::Relaxed);
     let profiles = [
-        cz!("仅高画质档（推荐）"),
+        cz!("仅最高画质档（推荐）"),
         cz!("全部画质档（旧行为）"),
         cz!("自定义字节阈值"),
     ];
@@ -383,24 +383,24 @@ unsafe extern "system" fn on_overlay(_runtime: *mut c_void) {
     }
     if imgui::is_item_hovered() {
         imgui::tooltip(cz!(
-            "日志中的 8191 / 9199 字节为低画质档，9951 / 10499 字节为高画质档"
+            "原版长度：8191 / 9199=低画质档，9951 / 10499=高画质档，10687 / 11175=最高画质档（重投影）"
         ));
     }
     imgui::end_disabled();
 
     match profile {
-        PROFILE_HIGH_ONLY => txt("仅替换 twin 表记录的原版高画质 AO（9951 / 10499 字节），低画质档交还游戏原生 SSAO。"),
-        PROFILE_ALL => txt("所有 AO 画质档都替换为 GTAO：画质最好，但性能开销最大。"),
-        _ => txt("按上方字节阈值筛选；建议设为 9900 以跳过低画质档。"),
+        PROFILE_HIGH_ONLY => txt("默认只替换最高画质档的「带法线 + 重投影」变体（11175 字节）；高画质档（9951 / 10499）与低画质档保留游戏原生 SSAO。勾选下方其它变体才会一并替换。"),
+        PROFILE_ALL => txt("不再按原版长度过滤；但仍受下方变体勾选限制，勾选全部四个变体即替换所有画质档。"),
+        _ => txt("按上方字节阈值筛选（低于阈值跳过）；仍受下方变体勾选限制。"),
     }
 
     imgui::text(cz!("按着色器变体启用（改动后需切换一次 AO 画质或重载关卡）"));
     let mut mask = s.variant_mask.load(Ordering::Relaxed);
     let variant_labels = [
-        cz!("基础 AO（ScreenSpaceAO2）"),
-        cz!("带法线（WithNormal）"),
-        cz!("重投影（ReProj）"),
-        cz!("带法线 + 重投影（WithNormalReProj）"),
+        cz!("基础 AO（ScreenSpaceAO2，9951）"),
+        cz!("带法线（WithNormal，10499）"),
+        cz!("重投影（ReProj，10687）"),
+        cz!("带法线 + 重投影（WithNormalReProj，11175，最高档）"),
     ];
     for (i, label) in variant_labels.iter().enumerate() {
         let mut on = mask & (1 << i) != 0;
@@ -585,7 +585,9 @@ mod tests {
 
     #[test]
     fn exact_length_filter_skips_low_quality_variants() {
-        let cfg = Config::default();
+        let mut cfg = Config::default();
+        // 此测试只验证长度过滤，显式打开全部 4 个变体。
+        cfg.variant_mask = 0x0f;
         let twins = twins::load_twins(&cfg, std::path::Path::new("."));
         let filter = MatchFilter::from_config(&cfg);
         assert!(filter.exact_twin_length);

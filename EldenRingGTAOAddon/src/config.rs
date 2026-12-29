@@ -15,6 +15,8 @@ pub struct Config {
     /// 自定义模式下的原版着色器最小字节数。
     pub min_vanilla_bytes: u32,
     /// 四个 AO 变体的启用位掩码（bit0..3，语义顺序：基础/带法线/重投影/带法线+重投影）。
+    /// 默认 0x08 只替换最高画质档的「带法线 + 重投影」变体（WithNormalReProj，原版 11175 字节），
+    /// 高画质档（9951 / 10499）与低画质档保留游戏原生 SSAO。
     pub variant_mask: u8,
     /// 是否要求 PS 具备 ScreenSpaceAO2 的 DXBC 特征。
     pub verify_ao_signature: bool,
@@ -69,7 +71,7 @@ impl Default for Config {
             enabled: true,
             exact_twin_length: true,
             min_vanilla_bytes: 9900,
-            variant_mask: 0x0f,
+            variant_mask: 0x08,
             verify_ao_signature: true,
             match_by_length: true,
             logging: false,
