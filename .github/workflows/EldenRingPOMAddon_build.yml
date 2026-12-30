@@ -1,0 +1,49 @@
+name: 构建 EldenRingPOM (ReShade .addon64)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'EldenRingPOMAddon/**'
+      - '.github/workflows/EldenRingPOMAddon_build.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+
+    permissions:
+      contents: read
+
+    steps:
+    - name: 检出仓库
+      uses: actions/checkout@v4
+
+    - name: 安装 MinGW 与 Rust 工具链
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+        rustup toolchain install 1.99.1 --profile minimal --target x86_64-pc-windows-gnu --no-self-update
+
+    - name: 运行 ABI 与替换表匹配单元测试
+      run: |
+        cargo +1.99.1 test --manifest-path EldenRingPOMAddon/Cargo.toml
+
+    - name: 编译 ReShade add-on
+      run: |
+        cargo +1.99.1 build --release --manifest-path EldenRingPOMAddon/Cargo.toml --target x86_64-pc-windows-gnu
+
+    - name: 准备产物并检查 AddonInit/AddonUninit 导出
+      run: |
+        mkdir -p output/EldenRingPOM-Addon64
+        cp EldenRingPOMAddon/target/x86_64-pc-windows-gnu/release/er_pom_addon64.dll output/EldenRingPOM-Addon64/EldenRingPOM.addon64
+        cp EldenRingPOMAddon/EldenRingPOM.ini output/EldenRingPOM-Addon64/EldenRingPOM.ini
+        cp EldenRingPOMAddon/assets/er_pom_fixed.bin output/EldenRingPOM-Addon64/er_pom_fixed.bin
+        cp EldenRingPOMAddon/README.md output/EldenRingPOM-Addon64/README.md
+        ls -la output/EldenRingPOM-Addon64/
+        x86_64-w64-mingw32-objdump -p output/EldenRingPOM-Addon64/EldenRingPOM.addon64 | grep -A6 '\[Ordinal/Name Pointer\] Table'
+
+    - name: 上传构建产物
+      uses: actions/upload-artifact@v4
+      with:
+        name: EldenRingPOM-Addon64
+        path: output/EldenRingPOM-Addon64/*

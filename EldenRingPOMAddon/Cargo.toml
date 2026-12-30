@@ -1,0 +1,20 @@
+[package]
+name = "EldenRingPOMAddon"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Builds er_pom_addon64.dll, renamed to EldenRingPOM.addon64 for ReShade 6.8.0 / 6.9.x.
+# Only the official ReShade Add-on API is used (RESHADE_ADDON >= 2):
+#   addon_event::create_pipeline (27) + pipeline_subobject_type::pixel_shader (5).
+# No D3D12 proxy DLL, no menu / studio UI: fixed material POM profiles only.
+[lib]
+name = "er_pom_addon64"
+crate-type = ["cdylib"]
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+opt-level = 2
+panic = "abort"
