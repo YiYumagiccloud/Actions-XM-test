@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use config::{Config, PROFILE_CONSERVATIVE, PROFILE_STANDARD, PROFILE_STRONG};
+use config::{Config, PROFILE_CONSERVATIVE, PROFILE_STRONG};
 use reshade::{PipelineSubobject, ShaderDesc, PIPELINE_SUBOBJECT_PIXEL_SHADER};
 use table::{MatchOutcome, PomEntry};
 
@@ -416,6 +416,7 @@ unsafe extern "system" fn on_overlay(_runtime: *mut c_void) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::PROFILE_STANDARD;
 
     fn embedded() -> Vec<PomEntry> {
         table::parse_table(TABLE_BIN, "embedded")
