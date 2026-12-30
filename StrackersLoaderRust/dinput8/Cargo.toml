@@ -1,0 +1,11 @@
+[package]
+name = "dinput8"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "dinput8"
+crate-type = ["cdylib"]
+
+[dependencies]

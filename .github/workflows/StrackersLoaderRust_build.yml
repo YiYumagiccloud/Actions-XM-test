@@ -1,0 +1,100 @@
+name: 构建 Stracker's Loader (Rust)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号（作为 Release 的 tag，例如 v1.0.0，实际发布为 <version>-loader-rust）'
+        required: true
+        default: 'v1.0.0'
+        type: string
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    permissions:
+      contents: write
+
+    steps:
+    - name: 检出仓库
+      uses: actions/checkout@v4
+
+    - name: 安装 Rust 工具链
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: x86_64-pc-windows-msvc
+
+    - name: 编译 dinput8.dll 与 loader.dll
+      shell: pwsh
+      run: |
+        cargo build --release --target x86_64-pc-windows-msvc --manifest-path StrackersLoaderRust\Cargo.toml
+        if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+        New-Item -ItemType Directory -Force output | Out-Null
+        $out = "StrackersLoaderRust\target\x86_64-pc-windows-msvc\release"
+        foreach ($name in @('dinput8.dll', 'loader.dll')) {
+          $src = Join-Path $out $name
+          if (-not (Test-Path $src)) { throw "Missing output: $src" }
+          Copy-Item $src (Join-Path 'output' $name) -Force
+        }
+        Copy-Item 'StrackersLoaderRust\loader-config.json' 'output\loader-config.json' -Force
+        Get-ChildItem output | Select-Object Name, Length
+
+    - name: 校验 loader.dll 导出符号
+      shell: pwsh
+      run: |
+        $exports = & dumpbin /exports output\loader.dll | Out-String
+        $required = @(
+          'Initialize',
+          '?GameVersion@loader@@3PEBDEB',
+          '?MinLogLevel@loader@@3W4LogLevel@1@A',
+          '??0LOG@loader@@QEAA@W4LogLevel@1@@Z',
+          '??1LOG@loader@@QEAA@XZ'
+        )
+        foreach ($sym in $required) {
+          if (-not $exports.Contains($sym)) { throw "Missing export: $sym" }
+        }
+        Write-Host "All 5 loader exports verified."
+
+    - name: 打包 ZIP
+      shell: pwsh
+      run: |
+        Compress-Archive -Path output\* -DestinationPath "output\StrackersLoaderRust.zip" -Force
+        Get-Item "output\StrackersLoaderRust.zip" | Select-Object Name, Length
+
+    - name: 上传构建产物（Artifact）
+      uses: actions/upload-artifact@v4
+      with:
+        name: StrackersLoader-Rust
+        path: |
+          output/dinput8.dll
+          output/loader.dll
+          output/loader-config.json
+          output/StrackersLoaderRust.zip
+        if-no-files-found: error
+
+    - name: 自动创建 Release 并上传 DLL
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: ${{ github.event.inputs.version }}-loader-rust
+        name: Stracker's Loader (Rust) ${{ github.event.inputs.version }}
+        body: |
+          Stracker's Loader (1982-4.0) 的 Rust 零依赖重写版。
+
+          部署方式（与原版一致，放到 MHW 游戏根目录）：
+          - `dinput8.dll`（替换原版 dinput8.dll）
+          - `loader.dll`（替换原版 loader.dll）
+          - `loader-config.json`（可沿用你现有的配置文件）
+
+          保留原版 5 个导出符号：`Initialize`、`?GameVersion@loader@@3PEBDEB`、
+          `?MinLogLevel@loader@@3W4LogLevel@1@A`、`??0LOG@loader@@QEAA@W4LogLevel@1@@Z`、
+          `??1LOG@loader@@QEAA@XZ`。
+        files: |
+          output/dinput8.dll
+          output/loader.dll
+          output/loader-config.json
+          output/StrackersLoaderRust.zip
+        generate_release_notes: true
+        target_commitish: ${{ github.sha }}
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
