@@ -64,6 +64,8 @@ pub struct SYSTEMTIME {
     pub wMilliseconds: u16,
 }
 
+#[link(name = "kernel32")]
+#[link(name = "user32")]
 extern "system" {
     pub fn GetModuleHandleA(lpModuleName: *const c_char) -> HANDLE;
     pub fn GetCurrentProcess() -> HANDLE;

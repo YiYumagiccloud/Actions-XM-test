@@ -40,10 +40,19 @@ jobs:
         Copy-Item 'StrackersLoaderRust\loader-config.json' 'output\loader-config.json' -Force
         Get-ChildItem output | Select-Object Name, Length
 
-    - name: 校验 loader.dll 导出符号
+    - name: 校验 DLL 导出符号
       shell: pwsh
       run: |
-        $exports = & dumpbin /exports output\loader.dll | Out-String
+        $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+        $vsPath = & $vswhere -latest -property installationPath
+        if (-not $vsPath) { throw "Visual Studio installation not found" }
+        $msvcRoot = Join-Path $vsPath 'VC\Tools\MSVC'
+        $dumpbin = (Get-ChildItem -Path $msvcRoot -Recurse -Filter dumpbin.exe |
+          Sort-Object FullName -Descending | Select-Object -First 1).FullName
+        if (-not $dumpbin) { throw "dumpbin.exe not found under $msvcRoot" }
+        Write-Host "Using $dumpbin"
+
+        $loaderExports = & $dumpbin /exports output\loader.dll | Out-String
         $required = @(
           'Initialize',
           '?GameVersion@loader@@3PEBDEB',
@@ -52,9 +61,13 @@ jobs:
           '??1LOG@loader@@QEAA@XZ'
         )
         foreach ($sym in $required) {
-          if (-not $exports.Contains($sym)) { throw "Missing export: $sym" }
+          if (-not $loaderExports.Contains($sym)) { throw "Missing loader.dll export: $sym" }
         }
-        Write-Host "All 5 loader exports verified."
+        $dinputExports = & $dumpbin /exports output\dinput8.dll | Out-String
+        if (-not $dinputExports.Contains('DirectInput8Create')) {
+          throw "Missing dinput8.dll export: DirectInput8Create"
+        }
+        Write-Host "All exports verified."
 
     - name: 打包 ZIP
       shell: pwsh

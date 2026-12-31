@@ -13,6 +13,8 @@ use std::ffi::{c_char, c_int, c_void};
 const DLL_PROCESS_ATTACH: u32 = 1;
 const MB_OK: u32 = 0;
 
+#[link(name = "kernel32")]
+#[link(name = "user32")]
 extern "system" {
     fn GetSystemDirectoryA(lp_buffer: *mut c_char, u_size: u32) -> u32;
     fn LoadLibraryA(lp_lib_file_name: *const c_char) -> *mut c_void;
