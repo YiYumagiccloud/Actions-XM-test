@@ -1,0 +1,90 @@
+name: 构建 PrimaryShadow (Rust)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号（作为 Release 的 tag，例如 v1.0.0，实际发布为 <version>-primary-shadow-rust）'
+        required: true
+        default: 'v1.0.0'
+        type: string
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    permissions:
+      contents: write
+
+    steps:
+    - name: 检出仓库
+      uses: actions/checkout@v4
+
+    - name: 安装 Rust 工具链
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: x86_64-pc-windows-msvc
+
+    - name: 编译 PrimaryShadow.dll
+      shell: pwsh
+      run: |
+        cargo build --release --target x86_64-pc-windows-msvc --manifest-path PrimaryShadowRust\Cargo.toml
+        if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+        New-Item -ItemType Directory -Force output | Out-Null
+        $src = "PrimaryShadowRust\target\x86_64-pc-windows-msvc\release\mhw_primary_shadow.dll"
+        if (-not (Test-Path $src)) { throw "Missing output: $src" }
+        Copy-Item $src "output\PrimaryShadow.dll" -Force
+        Get-ChildItem output | Select-Object Name, Length
+
+    - name: 校验导出符号
+      shell: pwsh
+      run: |
+        $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+        $vsPath = & $vswhere -latest -property installationPath
+        $msvcRoot = Join-Path $vsPath 'VC\Tools\MSVC'
+        $dumpbin = (Get-ChildItem -Path $msvcRoot -Recurse -Filter dumpbin.exe |
+          Sort-Object FullName -Descending | Select-Object -First 1).FullName
+        if (-not $dumpbin) { throw "dumpbin.exe not found" }
+        $exports = & $dumpbin /exports output\PrimaryShadow.dll | Out-String
+        if ($exports.Contains('Initialize')) { throw "Unexpected export: Initialize" }
+        foreach ($sym in @('DllMain', 'Load')) {
+          if (-not $exports.Contains($sym)) { throw "Missing export: $sym" }
+        }
+        Write-Host "PrimaryShadow exports verified (DllMain, Load)."
+
+    - name: 打包 ZIP
+      shell: pwsh
+      run: |
+        Compress-Archive -Path output\PrimaryShadow.dll -DestinationPath "output\PrimaryShadowRust.zip" -Force
+        Get-Item "output\PrimaryShadowRust.zip" | Select-Object Name, Length
+
+    - name: 上传构建产物（Artifact）
+      uses: actions/upload-artifact@v4
+      with:
+        name: PrimaryShadow-Rust-DLL
+        path: |
+          output/PrimaryShadow.dll
+          output/PrimaryShadowRust.zip
+        if-no-files-found: error
+
+    - name: 自动创建 Release 并上传 DLL
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: ${{ github.event.inputs.version }}-primary-shadow-rust
+        name: PrimaryShadow (Rust) ${{ github.event.inputs.version }}
+        body: |
+          MHW PrimaryShadow 的 Rust 零依赖重写版，文件名与原版一致，可直接替换：
+
+          - `PrimaryShadow.dll`
+
+          首次运行会在 DLL 同目录生成 `PrimaryShadow.ini`：
+          - `VolumeRendering`：`-1` 不修改（默认）、`0` 强制关闭体积渲染、`1` 强制开启
+          - `VolumeRendererAddress`：自动找不到 `sVolumeRenderer` 时可手填对象地址（0x 开头）
+          - 支持 INI 热重载；日志写入同目录 `PrimaryShadow.log`
+        files: |
+          output/PrimaryShadow.dll
+          output/PrimaryShadowRust.zip
+        generate_release_notes: true
+        target_commitish: ${{ github.sha }}
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
