@@ -275,6 +275,9 @@ unsafe extern "system" fn on_create_pipeline(
         let ps = std::slice::from_raw_parts(desc.code, desc.code_size);
         let ildn = contact::dxbc_ildn(ps);
         let name = contact::name_from_ildn(ildn.as_deref(), "?");
+        if state.runtime.logging.load(Ordering::Relaxed) {
+            logger::dump_shader(&name, ps);
+        }
 
         // 诊断：记录每个首次出现的像素着色器（名字+长度），并标出与替换表的差距。
         // 目的：看清游戏真正创建了哪些 GXLightAcc_* 变体、哪些名字/长度没被匹配。

@@ -97,6 +97,13 @@ GitHub Actions 工作流：`.github/workflows/EldenRingContactShadowAddon_build.
 正常情况下整屏应出现规则的黑白块；如果画面仍是普通游戏画面，说明替换的
 着色器输出没有进入最终画面。读完数据后把 `DebugView` 改回 `0` 并重载关卡即可。
 
+## 原始着色器转储（`Logging=1` 时自动）
+
+开启 `Logging=1` 后，插件会把游戏**原始**（被替换前）的以下像素着色器字节码一次性写到
+插件目录的 `ECS_dump/<名字>.dxbc`：`ScreenSpaceAO2*`、`GXLightAcc_*`、`GXLightDeferredAO*`。
+用于离线反汇编原版 AO / 光照着色器的资源绑定与常量含义（也是后续接入 XeGTAO 类 AO 的接口依据）。
+每个名字只写一次，已存在则跳过。
+
 ## 诊断日志（`Logging=1`）
 
 打开日志后，日志文件会额外输出三类诊断行，用于判断替换是否真正在画面中生效：

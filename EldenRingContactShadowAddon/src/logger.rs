@@ -24,6 +24,28 @@ pub fn set_enabled(enabled: bool) {
     LOGGING.store(u64::from(enabled), Ordering::Relaxed);
 }
 
+/// 诊断用：把游戏原始的像素着色器字节码一次性写到 `ECS_dump/<name>.dxbc`，
+/// 方便离线反汇编原版 AO / 光照着色器的资源绑定与常量含义。仅在 Logging 开启时生效。
+pub fn dump_shader(name: &str, bytes: &[u8]) {
+    if LOGGING.load(Ordering::Relaxed) == 0 || name.is_empty() || name == "?" {
+        return;
+    }
+    let interesting = name.starts_with("ScreenSpaceAO2")
+        || name.starts_with("GXLightAcc_")
+        || name.starts_with("GXLightDeferredAO");
+    if !interesting {
+        return;
+    }
+    let Some(path) = LOG_PATH.get() else { return };
+    let dir = path.parent().unwrap_or(Path::new(".")).join("ECS_dump");
+    let file = dir.join(format!("{}.dxbc", name.replace(['/', '\\', ':'], "_")));
+    if file.exists() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(&file, bytes);
+}
+
 pub fn log(msg: &str) {
     reshade::log_message(ADDON_MODULE.load(Ordering::Relaxed) as *mut c_void, msg);
     if LOGGING.load(Ordering::Relaxed) == 0 {
