@@ -97,3 +97,17 @@ GitHub Actions 工作流：`.github/workflows/EldenRingContactShadowAddon_build.
 
 正常情况下整屏应出现规则的黑白块；如果画面仍是普通游戏画面，说明替换的
 着色器输出没有进入最终画面。读完数据后把 `DebugView` 改回 `0` 并重载关卡即可。
+
+## 诊断日志（`Logging=1`）
+
+打开日志后，日志文件会额外输出三类诊断行，用于判断替换是否真正在画面中生效：
+
+- `[ECS] PS seen: <名字> len=<字节数> [twin_vanilla=.. diff=..]`
+  游戏创建的每个像素着色器（首次出现时）都会记录：名字 + 字节数；
+  若名字在替换表里，还会给出原版长度差；若是 `GXLightAcc_*` 但表里没有，标 `NO_TWIN_WITH_THIS_NAME`。
+- `[ECS] tracked replaced pipeline handle=0x... name=...`
+  我们替换过的着色器被编译成的 PSO 句柄。
+- `[ECS] BOUND replaced pipeline ...` / `[ECS] DRAW #n while replaced pipeline bound`
+  证明该 PSO 是否真的被命令列表绑定、是否真的被绘制（第一行只出现一次，DRAW 首次及每 2000 次记一次）。
+
+这些只需重新加载一次存档即可收集完整，用于定位「替换了但画面没变」时真正生效的是哪条着色器/管线。

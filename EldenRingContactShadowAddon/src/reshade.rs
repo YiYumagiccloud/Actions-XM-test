@@ -14,7 +14,11 @@ use std::ffi::CStr;
 use std::sync::OnceLock;
 
 pub const RESHADE_API_VERSION: u32 = 20;
+pub const EVENT_INIT_PIPELINE: u32 = 26;
 pub const EVENT_CREATE_PIPELINE: u32 = 27;
+pub const EVENT_BIND_PIPELINE: u32 = 42;
+pub const EVENT_DRAW: u32 = 52;
+pub const EVENT_DRAW_INDEXED: u32 = 53;
 pub const PIPELINE_SUBOBJECT_PIXEL_SHADER: u32 = 5;
 
 #[cfg(target_os = "windows")]
@@ -229,7 +233,11 @@ mod tests {
     #[test]
     fn abi_matches_reshade_6_8_and_6_9() {
         assert_eq!(RESHADE_API_VERSION, 20);
+        assert_eq!(EVENT_INIT_PIPELINE, 26);
         assert_eq!(EVENT_CREATE_PIPELINE, 27);
+        assert_eq!(EVENT_BIND_PIPELINE, 42);
+        assert_eq!(EVENT_DRAW, 52);
+        assert_eq!(EVENT_DRAW_INDEXED, 53);
         assert_eq!(PIPELINE_SUBOBJECT_PIXEL_SHADER, 5);
         assert_eq!(size_of::<ShaderDesc>(), 48);
         assert_eq!(offset_of!(ShaderDesc, code), 0);

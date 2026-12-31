@@ -21,18 +21,36 @@ mod imgui;
 mod logger;
 mod reshade;
 
+use std::collections::HashSet;
 use std::ffi::{c_void, CString};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use config::Config;
 use contact::Twin;
 use reshade::{PipelineSubobject, ShaderDesc, PIPELINE_SUBOBJECT_PIXEL_SHADER};
 
+/// 诊断用：记录被我们替换过的管线句柄，确认游戏是否真的绑定/绘制它们。
+const TRACK_MAX: usize = 32;
+static TRACK_HANDLES: [AtomicU64; TRACK_MAX] = [const { AtomicU64::new(0) }; TRACK_MAX];
+static TRACK_LOGGED: [AtomicBool; TRACK_MAX] = [const { AtomicBool::new(false) }; TRACK_MAX];
+static TRACK_NAMES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static TRACK_COUNT: AtomicUsize = AtomicUsize::new(0);
+static TRACK_BOUND: AtomicU64 = AtomicU64::new(0);
+static DRAW_HITS: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    /// create_pipeline -> init_pipeline 是同线程同步调用，用来传递刚替换的着色器名。
+    static PENDING_PIPELINE: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 struct Stats {
     total_replaced: u32,
     hits: Vec<(String, u32)>,
+    /// 已见过的像素着色器 (基名, 字节数)，用于诊断日志去重。
+    seen: HashSet<(String, u32)>,
 }
 
 impl Stats {
@@ -62,6 +80,7 @@ impl Runtime {
             stats: Mutex::new(Stats {
                 total_replaced: 0,
                 hits: Vec::new(),
+                seen: HashSet::new(),
             }),
         }
     }
@@ -166,6 +185,22 @@ pub extern "system" fn AddonInit(addon: *mut c_void, reshade: *mut c_void) -> bo
         reshade::EVENT_CREATE_PIPELINE,
         on_create_pipeline as *mut c_void,
     );
+    reshade::register_event(
+        addon,
+        reshade::EVENT_INIT_PIPELINE,
+        on_init_pipeline as *mut c_void,
+    );
+    reshade::register_event(
+        addon,
+        reshade::EVENT_BIND_PIPELINE,
+        on_bind_pipeline as *mut c_void,
+    );
+    reshade::register_event(addon, reshade::EVENT_DRAW, on_draw as *mut c_void);
+    reshade::register_event(
+        addon,
+        reshade::EVENT_DRAW_INDEXED,
+        on_draw_indexed as *mut c_void,
+    );
     let named_ok = reshade::register_overlay_for_addon(
         addon,
         cz!("ContactShadow").as_ptr(),
@@ -193,6 +228,22 @@ pub extern "system" fn AddonUninit(addon: *mut c_void, _reshade: *mut c_void) {
         reshade::EVENT_CREATE_PIPELINE,
         on_create_pipeline as *mut c_void,
     );
+    reshade::unregister_event(
+        addon,
+        reshade::EVENT_INIT_PIPELINE,
+        on_init_pipeline as *mut c_void,
+    );
+    reshade::unregister_event(
+        addon,
+        reshade::EVENT_BIND_PIPELINE,
+        on_bind_pipeline as *mut c_void,
+    );
+    reshade::unregister_event(addon, reshade::EVENT_DRAW, on_draw as *mut c_void);
+    reshade::unregister_event(
+        addon,
+        reshade::EVENT_DRAW_INDEXED,
+        on_draw_indexed as *mut c_void,
+    );
     reshade::unregister_addon(addon);
     logger::log("[ECS] unloaded");
 }
@@ -207,12 +258,9 @@ unsafe extern "system" fn on_create_pipeline(
     let Some(state) = STATE.get() else {
         return false;
     };
-    if !state.runtime.enabled.load(Ordering::Relaxed) {
-        return false;
-    }
-    let debug = state.runtime.debug_view.load(Ordering::Relaxed);
-    let twins = if debug { &state.debug_twins } else { &state.twins };
-    if subobjects.is_null() || twins.is_empty() {
+    // init_pipeline 紧跟本次 create_pipeline 同步派发；进入新一次创建时清掉遗留标记。
+    PENDING_PIPELINE.with(|p| *p.borrow_mut() = None);
+    if subobjects.is_null() {
         return false;
     }
     for i in 0..subobject_count as usize {
@@ -225,10 +273,51 @@ unsafe extern "system" fn on_create_pipeline(
             continue;
         }
         let ps = std::slice::from_raw_parts(desc.code, desc.code_size);
+        let ildn = contact::dxbc_ildn(ps);
+        let name = contact::name_from_ildn(ildn.as_deref(), "?");
+
+        // 诊断：记录每个首次出现的像素着色器（名字+长度），并标出与替换表的差距。
+        // 目的：看清游戏真正创建了哪些 GXLightAcc_* 变体、哪些名字/长度没被匹配。
+        if name != "?" && state.runtime.logging.load(Ordering::Relaxed) {
+            let new_seen = {
+                let mut st = state.runtime.stats.lock().unwrap();
+                st.seen.insert((name.clone(), ps.len() as u32))
+            };
+            if new_seen {
+                let interesting = name.contains("LightAcc")
+                    || name.contains("Light")
+                    || name.contains("Shadow")
+                    || name.starts_with("GXDir")
+                    || name.starts_with("GXSun");
+                let seen_count = state.runtime.stats.lock().unwrap().seen.len();
+                if interesting || seen_count <= 300 {
+                    let mut info = String::new();
+                    if let Some(t) = state.twins.iter().find(|t| t.name == name) {
+                        info = format!(
+                            " twin_vanilla={} diff={:+}",
+                            t.original_len,
+                            ps.len() as i64 - t.original_len as i64
+                        );
+                    } else if name.starts_with("GXLightAcc") {
+                        info = " NO_TWIN_WITH_THIS_NAME".to_string();
+                    }
+                    logger::log(&format!("[ECS] PS seen: {} len={}{}", name, ps.len(), info));
+                }
+            }
+        }
+
+        if !state.runtime.enabled.load(Ordering::Relaxed) {
+            continue;
+        }
+        let debug = state.runtime.debug_view.load(Ordering::Relaxed);
+        let twins = if debug { &state.debug_twins } else { &state.twins };
+        if twins.is_empty() {
+            continue;
+        }
         if let Some(rep) = contact::find_replacement(ps, twins) {
             desc.code = rep.as_ptr();
             desc.code_size = rep.len();
-            let name = contact::name_from_ildn(contact::dxbc_ildn(ps).as_deref(), "?");
+            PENDING_PIPELINE.with(|p| *p.borrow_mut() = Some(name.clone()));
             let first = {
                 let mut st = state.runtime.stats.lock().unwrap();
                 let first = st.total_replaced == 0;
@@ -247,6 +336,105 @@ unsafe extern "system" fn on_create_pipeline(
             return true;
         }
     }
+    false
+}
+
+/// void (device, layout, subobject_count, const subobjects*, pipeline)
+unsafe extern "system" fn on_init_pipeline(
+    _device: *mut c_void,
+    _layout: u64,
+    _subobject_count: u32,
+    _subobjects: *const PipelineSubobject,
+    pipeline: u64,
+) {
+    let pending = PENDING_PIPELINE.with(|p| p.borrow_mut().take());
+    let Some(name) = pending else {
+        return;
+    };
+    if pipeline == 0 {
+        return;
+    }
+    let idx = TRACK_COUNT.fetch_add(1, Ordering::Relaxed);
+    if idx < TRACK_MAX {
+        TRACK_HANDLES[idx].store(pipeline, Ordering::Relaxed);
+        if let Ok(mut names) = TRACK_NAMES.lock() {
+            if names.len() <= idx {
+                names.resize(idx + 1, String::new());
+            }
+            names[idx] = name.clone();
+        }
+        logger::log(&format!(
+            "[ECS] tracked replaced pipeline handle=0x{:x} name={}",
+            pipeline, name
+        ));
+    }
+}
+
+/// void (cmd_list, stages, pipeline)
+unsafe extern "system" fn on_bind_pipeline(_cmd_list: *mut c_void, _stages: u32, pipeline: u64) {
+    let n = TRACK_COUNT.load(Ordering::Relaxed).min(TRACK_MAX);
+    let mut hit = usize::MAX;
+    if pipeline != 0 {
+        for i in 0..n {
+            if TRACK_HANDLES[i].load(Ordering::Relaxed) == pipeline {
+                hit = i;
+                break;
+            }
+        }
+    }
+    TRACK_BOUND.store(
+        if hit != usize::MAX { pipeline } else { 0 },
+        Ordering::Relaxed,
+    );
+    if hit != usize::MAX && !TRACK_LOGGED[hit].swap(true, Ordering::Relaxed) {
+        let name = TRACK_NAMES
+            .lock()
+            .ok()
+            .and_then(|v| v.get(hit).cloned())
+            .unwrap_or_default();
+        logger::log(&format!(
+            "[ECS] BOUND replaced pipeline '{}' handle=0x{:x} (first bind)",
+            name, pipeline
+        ));
+    }
+}
+
+fn note_draw() {
+    let handle = TRACK_BOUND.load(Ordering::Relaxed);
+    if handle == 0 {
+        return;
+    }
+    let n = DRAW_HITS.fetch_add(1, Ordering::Relaxed) + 1;
+    if n == 1 || n % 2000 == 0 {
+        logger::log(&format!(
+            "[ECS] DRAW #{} while replaced pipeline bound (handle=0x{:x})",
+            n, handle
+        ));
+    }
+}
+
+/// bool (cmd_list, vertex_count, instance_count, first_vertex, first_instance) —— 必须返回 false
+unsafe extern "system" fn on_draw(
+    _cmd_list: *mut c_void,
+    _vertex_count: u32,
+    _instance_count: u32,
+    _first_vertex: u32,
+    _first_instance: u32,
+) -> bool {
+    note_draw();
+    false
+}
+
+/// bool (cmd_list, index_count, instance_count, first_index, vertex_offset, first_instance)
+unsafe extern "system" fn on_draw_indexed(
+    _cmd_list: *mut c_void,
+    _index_count: u32,
+    _instance_count: u32,
+    _first_index: u32,
+    _vertex_offset: i32,
+    _first_instance: u32,
+) -> bool {
+    note_draw();
     false
 }
 
