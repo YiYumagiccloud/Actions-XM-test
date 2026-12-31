@@ -187,6 +187,16 @@ pub extern "system" fn AddonInit(addon: *mut c_void, reshade: *mut c_void) -> bo
         xegtao::EVENT_EXECUTE_COMMAND_LIST,
         xegtao::on_execute_command_list as *mut c_void,
     );
+    reshade::register_event(
+        addon,
+        xegtao::EVENT_MAP_BUFFER_REGION,
+        xegtao::on_map_buffer_region as *mut c_void,
+    );
+    reshade::register_event(
+        addon,
+        xegtao::EVENT_UNMAP_BUFFER_REGION,
+        xegtao::on_unmap_buffer_region as *mut c_void,
+    );
     // 参考 RenoDX：注册独立命名窗口，按 Home 打开 ReShade 后直接可见；
     // 同时保留 title = null，使「插件」页本插件条目下也有同一套设置。
     let named_ok = reshade::register_overlay_for_addon(
@@ -237,6 +247,14 @@ pub extern "system" fn AddonUninit(addon: *mut c_void, _reshade: *mut c_void) {
         (
             xegtao::EVENT_EXECUTE_COMMAND_LIST,
             xegtao::on_execute_command_list as *mut c_void,
+        ),
+        (
+            xegtao::EVENT_MAP_BUFFER_REGION,
+            xegtao::on_map_buffer_region as *mut c_void,
+        ),
+        (
+            xegtao::EVENT_UNMAP_BUFFER_REGION,
+            xegtao::on_unmap_buffer_region as *mut c_void,
         ),
     ] {
         reshade::unregister_event(addon, event, cb);
@@ -521,7 +539,7 @@ unsafe extern "system" fn on_overlay(_runtime: *mut c_void) {
         if xegtao::LIVE_PATCHED.load(Ordering::Relaxed) > 0 {
             txt("XeGTAO 实时调参已生效：拖动滑块立即改变画面，无需重载。");
         } else {
-            txt("暂未检测到游戏常量缓冲推送，当前用着色器内置默认值（滑块暂不生效；开启日志后把 ERRE.log 发我即可定位）。");
+            txt("实时调参未生效：当前使用着色器内置默认值（62% / 55cm / 50% / 200%）。");
         }
     } else {
         txt("以上参数仅作用于 XeGTAO 后端；当前为 FSS GTAO。");
