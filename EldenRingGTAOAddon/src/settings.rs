@@ -101,6 +101,8 @@ impl Runtime {
             Ordering::Relaxed,
         );
         shadow::CASTER_CULL.store(cfg.shadow_caster_cull, Ordering::Relaxed);
+        // XeGTAO 实时调参同为全局静态状态，初始化时同步。
+        crate::xegtao::load_params(cfg);
         Self {
             settings: RuntimeSettings {
                 enabled: AtomicBool::new(cfg.enabled),
@@ -149,6 +151,10 @@ impl Runtime {
         cfg.shadow_depth_bias_scale =
             shadow::BIAS_PERCENT.load(Ordering::Relaxed) as f32 / 100.0;
         cfg.shadow_caster_cull = shadow::CASTER_CULL.load(Ordering::Relaxed);
+        cfg.ao_strength = crate::xegtao::strength();
+        cfg.ao_radius = crate::xegtao::radius();
+        cfg.ao_falloff = crate::xegtao::falloff();
+        cfg.ao_power = crate::xegtao::power();
         cfg
     }
 
