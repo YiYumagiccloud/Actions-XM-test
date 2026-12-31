@@ -16,7 +16,6 @@ mod reshade;
 mod settings;
 mod shadow;
 mod twins;
-mod xegtao;
 
 use std::ffi::{c_void, CString};
 use std::path::PathBuf;
@@ -84,10 +83,9 @@ pub extern "system" fn AddonInit(addon: *mut c_void, reshade: *mut c_void) -> bo
     let xegtao = twins::load_xegtao();
     let gloss = gloss::load();
     let runtime = Runtime::from_config(&config);
-    xegtao::set_replacement_blobs(&xegtao);
 
     logger::log(&format!(
-        "[ERRE] init: enabled={} exact_twin_length={} min_vanilla_bytes={} variant_mask=0x{:02x} variants={} xegtao={} gloss={} remove_gloss_clamp={} shadow32={} bias_scale={:.2} cull={} ao_backend={} ao=(str={:.2} rad={:.2} fall={:.2} pow={:.2}) dump_ao={}",
+        "[ERRE] init: enabled={} exact_twin_length={} min_vanilla_bytes={} variant_mask=0x{:02x} variants={} xegtao={} gloss={} remove_gloss_clamp={} shadow32={} bias_scale={:.2} cull={} ao_backend={} dump_ao={}",
         config.enabled,
         config.exact_twin_length,
         config.min_vanilla_bytes,
@@ -100,10 +98,6 @@ pub extern "system" fn AddonInit(addon: *mut c_void, reshade: *mut c_void) -> bo
         config.shadow_depth_bias_scale,
         config.shadow_caster_cull,
         if config.ao_backend == 1 { "FSS" } else { "XeGTAO" },
-        config.ao_strength,
-        config.ao_radius,
-        config.ao_falloff,
-        config.ao_power,
         config.dump_ao_shaders,
     ));
     if config.dump_ao_shaders {
@@ -157,46 +151,6 @@ pub extern "system" fn AddonInit(addon: *mut c_void, reshade: *mut c_void) -> bo
         shadow::EVENT_CREATE_RESOURCE_VIEW,
         on_create_resource_view as *mut c_void,
     );
-    reshade::register_event(
-        addon,
-        xegtao::EVENT_INIT_PIPELINE,
-        xegtao::on_init_pipeline as *mut c_void,
-    );
-    reshade::register_event(
-        addon,
-        xegtao::EVENT_BIND_PIPELINE,
-        xegtao::on_bind_pipeline as *mut c_void,
-    );
-    reshade::register_event(
-        addon,
-        xegtao::EVENT_PUSH_DESCRIPTORS,
-        xegtao::on_push_descriptors as *mut c_void,
-    );
-    reshade::register_event(
-        addon,
-        xegtao::EVENT_PUSH_CONSTANTS,
-        xegtao::on_push_constants as *mut c_void,
-    );
-    reshade::register_event(
-        addon,
-        xegtao::EVENT_BIND_DESCRIPTOR_TABLES,
-        xegtao::on_bind_descriptor_tables as *mut c_void,
-    );
-    reshade::register_event(
-        addon,
-        xegtao::EVENT_EXECUTE_COMMAND_LIST,
-        xegtao::on_execute_command_list as *mut c_void,
-    );
-    reshade::register_event(
-        addon,
-        xegtao::EVENT_MAP_BUFFER_REGION,
-        xegtao::on_map_buffer_region as *mut c_void,
-    );
-    reshade::register_event(
-        addon,
-        xegtao::EVENT_UNMAP_BUFFER_REGION,
-        xegtao::on_unmap_buffer_region as *mut c_void,
-    );
     // 参考 RenoDX：注册独立命名窗口，按 Home 打开 ReShade 后直接可见；
     // 同时保留 title = null，使「插件」页本插件条目下也有同一套设置。
     let named_ok = reshade::register_overlay_for_addon(
@@ -229,32 +183,6 @@ pub extern "system" fn AddonUninit(addon: *mut c_void, _reshade: *mut c_void) {
         (
             shadow::EVENT_CREATE_RESOURCE_VIEW,
             on_create_resource_view as *mut c_void,
-        ),
-        (xegtao::EVENT_INIT_PIPELINE, xegtao::on_init_pipeline as *mut c_void),
-        (xegtao::EVENT_BIND_PIPELINE, xegtao::on_bind_pipeline as *mut c_void),
-        (
-            xegtao::EVENT_PUSH_DESCRIPTORS,
-            xegtao::on_push_descriptors as *mut c_void,
-        ),
-        (
-            xegtao::EVENT_PUSH_CONSTANTS,
-            xegtao::on_push_constants as *mut c_void,
-        ),
-        (
-            xegtao::EVENT_BIND_DESCRIPTOR_TABLES,
-            xegtao::on_bind_descriptor_tables as *mut c_void,
-        ),
-        (
-            xegtao::EVENT_EXECUTE_COMMAND_LIST,
-            xegtao::on_execute_command_list as *mut c_void,
-        ),
-        (
-            xegtao::EVENT_MAP_BUFFER_REGION,
-            xegtao::on_map_buffer_region as *mut c_void,
-        ),
-        (
-            xegtao::EVENT_UNMAP_BUFFER_REGION,
-            xegtao::on_unmap_buffer_region as *mut c_void,
         ),
     ] {
         reshade::unregister_event(addon, event, cb);
@@ -470,7 +398,7 @@ unsafe extern "system" fn on_overlay(_runtime: *mut c_void) {
 
     imgui::text(cz!("ERRE 渲染增强"));
     imgui::separator();
-    txt("XeGTAO 参数滑块实时生效；其余设置修改后已创建的管线/资源不会自动重建，请重载关卡（或切换画质）让改动生效。");
+    txt("XeGTAO 参数已固定（强度 62% / 半径 55cm / 衰减 50% / 对比度 200%）；其余设置修改后已创建的管线/资源不会自动重建，请重载关卡（或切换画质）让改动生效。");
     if state.config.dump_ao_shaders {
         if let Some(d) = logger::addon_dir() {
             txt(&format!(
@@ -503,47 +431,7 @@ unsafe extern "system" fn on_overlay(_runtime: *mut c_void) {
         imgui::tooltip(cz!("切换后需重载关卡/重启游戏才会重建管线；两种算法都使用游戏自带深度与法线"));
     }
 
-    imgui::begin_disabled(backend != 0);
-    let mut strength_pct = (xegtao::strength() * 100.0).round() as i32;
-    if imgui::slider_int(cz!("AO 强度"), &mut strength_pct, 0, 150, cz!("%d%%")) {
-        xegtao::set_strength(strength_pct as f32 / 100.0);
-    }
-    if imgui::is_item_hovered() {
-        imgui::tooltip(cz!(
-            "缩放 AO 压暗程度：100% = 引擎默认映射，越低遮蔽越淡、越高越重（内置默认 62%）"
-        ));
-    }
-    let mut radius_cm = (xegtao::radius() * 100.0).round() as i32;
-    if imgui::slider_int(cz!("采样半径（厘米）"), &mut radius_cm, 10, 200, cz!("%d cm")) {
-        xegtao::set_radius(radius_cm as f32 / 100.0);
-    }
-    if imgui::is_item_hovered() {
-        imgui::tooltip(cz!("AO 作用的世界空间半径：越小越贴合缝隙，越大越厚重（内置默认 55 cm）"));
-    }
-    let mut falloff_pct = (xegtao::falloff() * 100.0).round() as i32;
-    if imgui::slider_int(cz!("边缘衰减"), &mut falloff_pct, 10, 100, cz!("%d%%")) {
-        xegtao::set_falloff(falloff_pct as f32 / 100.0);
-    }
-    if imgui::is_item_hovered() {
-        imgui::tooltip(cz!("遮挡体边缘过渡比例：越大越柔和，越小边界越硬（内置默认 50%）"));
-    }
-    let mut power_pct = (xegtao::power() * 100.0).round() as i32;
-    if imgui::slider_int(cz!("对比度"), &mut power_pct, 50, 400, cz!("%d%%")) {
-        xegtao::set_power(power_pct as f32 / 100.0);
-    }
-    if imgui::is_item_hovered() {
-        imgui::tooltip(cz!("可见度指数：越大暗部越深、层次越硬（内置默认 200%）"));
-    }
-    imgui::end_disabled();
-    if backend == 0 {
-        if xegtao::LIVE_PATCHED.load(Ordering::Relaxed) > 0 {
-            txt("XeGTAO 实时调参已生效：拖动滑块立即改变画面，无需重载。");
-        } else {
-            txt("实时调参未生效：当前使用着色器内置默认值（62% / 55cm / 50% / 200%）。");
-        }
-    } else {
-        txt("以上参数仅作用于 XeGTAO 后端；当前为 FSS GTAO。");
-    }
+    txt("XeGTAO 内置参数：强度 62%、半径 55 cm、边缘衰减 50%、对比度 200%（已烘焙进着色器，不需要运行时调参）。");
     imgui::spacing();
 
     let mut profile = s.profile.load(Ordering::Relaxed);

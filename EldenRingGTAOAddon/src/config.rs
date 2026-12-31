@@ -35,14 +35,6 @@ pub struct Config {
     pub shadow_caster_cull: i32,
     /// AO 着色器方案：0 = XeGTAO 单 pass（默认），1 = FSS GTAO（原方案，对照）。
     pub ao_backend: i32,
-    /// XeGTAO 强度（1.0 = 引擎默认映射，越小 AO 越淡）。
-    pub ao_strength: f32,
-    /// XeGTAO 采样半径（米）。
-    pub ao_radius: f32,
-    /// XeGTAO 衰减范围比例（0..1，越大边缘过渡越柔和）。
-    pub ao_falloff: f32,
-    /// XeGTAO 可见度指数（对比度，越大暗部越深）。
-    pub ao_power: f32,
     /// 是否把游戏原始 AO 着色器导出到插件目录（默认关闭）。
     pub dump_ao_shaders: bool,
 }
@@ -68,10 +60,6 @@ const GTAO_KEYS: &[&str] = &[
     "removeglossclamp",
     "aobackend",
     "aoalgorithm",
-    "aostrength",
-    "aoradius",
-    "aofalloff",
-    "aopower",
     "dumpaoshaders",
 ];
 
@@ -99,10 +87,6 @@ impl Default for Config {
             shadow_depth_bias_scale: 1.0,
             shadow_caster_cull: -1,
             ao_backend: 0,
-            ao_strength: 0.62,
-            ao_radius: 0.55,
-            ao_falloff: 0.50,
-            ao_power: 2.0,
             dump_ao_shaders: false,
         }
     }
@@ -159,34 +143,6 @@ fn parse_ini(dll_dir: &Path, cfg: &mut Config) {
                     let v = value.to_ascii_lowercase();
                     cfg.ao_backend = if v == "1" || v == "fss" || v == "legacy" { 1 } else { 0 };
                 }
-                ("gtao", "aostrength") => {
-                    if let Ok(v) = value.parse::<f32>() {
-                        if v.is_finite() {
-                            cfg.ao_strength = v.clamp(0.0, 1.5);
-                        }
-                    }
-                }
-                ("gtao", "aoradius") => {
-                    if let Ok(v) = value.parse::<f32>() {
-                        if v.is_finite() {
-                            cfg.ao_radius = v.clamp(0.05, 3.0);
-                        }
-                    }
-                }
-                ("gtao", "aofalloff") => {
-                    if let Ok(v) = value.parse::<f32>() {
-                        if v.is_finite() {
-                            cfg.ao_falloff = v.clamp(0.05, 1.0);
-                        }
-                    }
-                }
-                ("gtao", "aopower") => {
-                    if let Ok(v) = value.parse::<f32>() {
-                        if v.is_finite() {
-                            cfg.ao_power = v.clamp(0.5, 4.0);
-                        }
-                    }
-                }
                 ("gtao", "dumpaoshaders") => cfg.dump_ao_shaders = flag,
                 ("compat" | "twins", "twinsfile" | "twins" | "shadertable") => {
                     if !value.is_empty() {
@@ -232,7 +188,7 @@ impl Config {
 
     fn gtao_keys(&self, profile: i32) -> String {
         let mut s = String::new();
-        let pairs: [(&str, String); 14] = [
+        let pairs: [(&str, String); 10] = [
             ("Enabled", self.enabled.to_string()),
             ("Profile", profile.to_string()),
             ("ExactTwinLength", self.exact_twin_length.to_string()),
@@ -245,10 +201,6 @@ impl Config {
                 "AoBackend",
                 if self.ao_backend == 1 { "FSS" } else { "XeGTAO" }.to_string(),
             ),
-            ("AoStrength", format!("{:.2}", self.ao_strength)),
-            ("AoRadius", format!("{:.2}", self.ao_radius)),
-            ("AoFalloff", format!("{:.2}", self.ao_falloff)),
-            ("AoPower", format!("{:.2}", self.ao_power)),
             ("DumpAOShaders", self.dump_ao_shaders.to_string()),
         ];
         for (k, v) in pairs {
@@ -341,10 +293,6 @@ mod tests {
         cfg.shadow_depth_bias_scale = 0.5;
         cfg.shadow_caster_cull = 0;
         cfg.ao_backend = 1;
-        cfg.ao_strength = 0.4;
-        cfg.ao_radius = 0.8;
-        cfg.ao_falloff = 0.3;
-        cfg.ao_power = 2.5;
         cfg.dump_ao_shaders = true;
         cfg.save(&dir, PROFILE_HIGH_ONLY).unwrap();
         let text = fs::read_to_string(ini_path(&dir)).unwrap();
@@ -355,10 +303,6 @@ mod tests {
         assert!((parsed.shadow_depth_bias_scale - 0.5).abs() < 1e-6);
         assert_eq!(parsed.shadow_caster_cull, 0);
         assert_eq!(parsed.ao_backend, 1);
-        assert!((parsed.ao_strength - 0.4).abs() < 1e-3);
-        assert!((parsed.ao_radius - 0.8).abs() < 1e-3);
-        assert!((parsed.ao_falloff - 0.3).abs() < 1e-3);
-        assert!((parsed.ao_power - 2.5).abs() < 1e-3);
         assert!(parsed.dump_ao_shaders);
         // 再次保存不应重复段
         cfg.save(&dir, PROFILE_HIGH_ONLY).unwrap();
