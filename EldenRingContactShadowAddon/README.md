@@ -50,12 +50,13 @@ er_cs_twins.bin                  （内置替换表，若已编译进 DLL 可省
      `t4.w*255` 对应的光源方向（已是视空间），点光/聚光取 `cbLightAccLightParam`（b1）
      的光源世界位置并转到视空间；
    - **两端投影**：从像素位置沿法线做像素尺度偏置、沿光方向做偏置得到射线起点，
-     终点为 `起点 + 光方向 * 0.45m`；只投影两端到 clip space，并对近平面与左右上下
+     终点为 `起点 + 光方向 * 0.50m`；只投影两端到 clip space，并对近平面与左右上下
      四个视锥面做裁剪（`exitT`），屏幕投影长度不足 0.75px 时直接跳过；
    - **屏幕空间步进**：12 步沿投影线段线性推进 uv；每步的视线深度用倒数插值做透视正确插值，
      得到该步的深度区间 `[rayMin, rayMax]`；采样场景深度后做「深度区间重叠」判定：
      `rayMax > sceneEye + bias` 且 `rayMin < sceneEye + thickness` 即视为遮挡；
-   - **自适应厚度**：`thickness = clamp(0.035 + pixelFootprint * 25, max(0.035, bias), 0.28)`，
+   - **自适应厚度**：`thickness = clamp(0.001 + pixelFootprint * 25, max(0.001, bias), 0.012)`（米制，
+     偏置 `bias = max(1/W,1/H)*0.1 ≈ 0.09mm`），
      `pixelFootprint = 2 * sceneEye * (1/tanHalfFov) / 分辨率`，随像素足迹增长至上限；
    - **接收面自遮挡剔除**：跳过前 `0.5 + (1 - saturate(N·L))` 步（掠射角多跳），
      并丢弃落在起点像素内的采样；
