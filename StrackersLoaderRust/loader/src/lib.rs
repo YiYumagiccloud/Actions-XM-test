@@ -321,6 +321,10 @@ fn detect_game_version() {
         core::ptr::copy_nonoverlapping(ver.as_ptr(), (*buf).as_mut_ptr(), len);
         (*buf)[len] = 0;
         GAME_VERSION = (*buf).as_ptr() as *const c_char;
+        log_msg(
+            LEVEL_DEBUG,
+            &format!("Game version: {}", String::from_utf8_lossy(&ver)),
+        );
     }
 }
 
@@ -337,6 +341,35 @@ fn has_dll_suffix(name: &[u16]) -> bool {
 
 fn utf16_to_string(w: &[u16]) -> String {
     String::from_utf16_lossy(w)
+}
+
+fn last_error_text(err: u32) -> String {
+    const FORMAT_MESSAGE_ALLOCATE_BUFFER: u32 = 0x0000_0100;
+    const FORMAT_MESSAGE_IGNORE_INSERTS: u32 = 0x0000_0200;
+    const FORMAT_MESSAGE_FROM_SYSTEM: u32 = 0x0000_1000;
+    let mut ptr: *mut c_char = core::ptr::null_mut();
+    let n = unsafe {
+        FormatMessageA(
+            FORMAT_MESSAGE_ALLOCATE_BUFFER
+                | FORMAT_MESSAGE_IGNORE_INSERTS
+                | FORMAT_MESSAGE_FROM_SYSTEM,
+            core::ptr::null(),
+            err,
+            0,
+            (&mut ptr as *mut *mut c_char) as *mut c_char,
+            0,
+            core::ptr::null(),
+        )
+    };
+    if n == 0 || ptr.is_null() {
+        return format!("error {}", err);
+    }
+    let text = unsafe { core::ffi::CStr::from_ptr(ptr) }
+        .to_string_lossy()
+        .trim()
+        .to_string();
+    unsafe { LocalFree(ptr as *mut c_void) };
+    format!("error {}: {}", err, text)
 }
 
 fn load_plugins() {
@@ -367,7 +400,11 @@ fn load_plugins() {
             let full_ansi = wide_to_ansi(&full_w);
             let loaded = unsafe { LoadLibraryA(full_ansi.as_ptr() as *const c_char) };
             if loaded.is_null() {
-                log_msg(LEVEL_ERROR, &format!("Failed to load {}", full));
+                let err = unsafe { GetLastError() };
+                log_msg(
+                    LEVEL_ERROR,
+                    &format!("Failed to load {} ({})", full, last_error_text(err)),
+                );
             }
         }
 

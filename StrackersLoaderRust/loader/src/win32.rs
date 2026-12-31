@@ -135,6 +135,17 @@ extern "system" {
         lpOverlapped: *mut c_void,
     ) -> c_int;
     pub fn GetLocalTime(lpSystemTime: *mut SYSTEMTIME);
+    pub fn GetLastError() -> u32;
+    pub fn FormatMessageA(
+        dwFlags: u32,
+        lpSource: *const c_void,
+        dwMessageId: u32,
+        dwLanguageId: u32,
+        lpBuffer: *mut c_char,
+        nSize: u32,
+        Arguments: *const c_void,
+    ) -> u32;
+    pub fn LocalFree(hMem: *mut c_void) -> *mut c_void;
     pub fn WideCharToMultiByte(
         code_page: u32,
         flags: u32,
