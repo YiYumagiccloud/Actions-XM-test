@@ -398,7 +398,7 @@ unsafe extern "system" fn on_overlay(_runtime: *mut c_void) {
 
     imgui::text(cz!("ERRE 渲染增强"));
     imgui::separator();
-    txt("XeGTAO 参数已固定（强度 62% / 半径 55cm / 衰减 50% / 对比度 200%）；其余设置修改后已创建的管线/资源不会自动重建，请重载关卡（或切换画质）让改动生效。");
+    txt("XeGTAO 参数已固定（强度 62% / 半径 28cm / 衰减 50% / 对比度 200%）；其余设置修改后已创建的管线/资源不会自动重建，请重载关卡（或切换画质）让改动生效。");
     if state.config.dump_ao_shaders {
         if let Some(d) = logger::addon_dir() {
             txt(&format!(
@@ -431,7 +431,7 @@ unsafe extern "system" fn on_overlay(_runtime: *mut c_void) {
         imgui::tooltip(cz!("切换后需重载关卡/重启游戏才会重建管线；两种算法都使用游戏自带深度与法线"));
     }
 
-    txt("XeGTAO 内置参数：强度 62%、半径 55 cm、边缘衰减 50%、对比度 200%（已烘焙进着色器，不需要运行时调参）。");
+    txt("XeGTAO 内置参数：强度 62%、半径 28 cm、边缘衰减 50%、对比度 200%（已烘焙进着色器，不需要运行时调参）。");
     imgui::spacing();
 
     let mut profile = s.profile.load(Ordering::Relaxed);
