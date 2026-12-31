@@ -362,6 +362,20 @@ pub unsafe extern "system" fn on_execute_command_list(
         }
     }
 
+    // 常驻映射（从不 Unmap）的情况：提交前扫一次映射内存。
+    if MAP_KNOWN.lock().ok().map(|g| g.is_none()).unwrap_or(false) {
+        let mapped: Vec<(usize, usize, usize)> = MAPPED
+            .lock()
+            .map(|g| g.iter().map(|m| (m.res, m.ptr, m.cap)).collect())
+            .unwrap_or_default();
+        for (res, ptr, cap) in mapped {
+            let m = MappedBuf { res, ptr, cap };
+            if scan_mapped(&m).is_some() {
+                break;
+            }
+        }
+    }
+
     // 未确认时，重试 AO 管线期间记录过的候选（内容在录制后才填充的情况）。
     if known_cb().is_none() {
         let cands: Vec<(usize, u64)> = CANDIDATES
@@ -601,29 +615,7 @@ pub unsafe extern "system" fn on_unmap_buffer_region(
 ) {
     let n = CNT_UNMAP.fetch_add(1, Ordering::Relaxed);
     let res = resource as usize;
-    // 已定位过：直接按已知偏移补写（每帧游戏会重写原值）。
-    if let Some((kres, koff, kcap)) = MAP_KNOWN.lock().ok().and_then(|g| *g) {
-        if kres == res {
-            if let Some(m) = MAPPED.lock().ok().and_then(|g| {
-                g.iter()
-                    .find(|m| m.res == res)
-                    .map(|m| (m.ptr, m.cap))
-            }) {
-                let (ptr, cap) = m;
-                if koff + (CB_WORDS * 4) as u64 <= cap as u64 {
-                    let base = (ptr as *mut u8).add(koff as usize) as *mut f32;
-                    let vals = std::slice::from_raw_parts_mut(base, CB_WORDS);
-                    if is_cbssaoparam2(vals) {
-                        apply_params(vals);
-                        note_live("unmap-known");
-                        return;
-                    }
-                }
-                let _ = (m, cap);
-            }
-        }
-    }
-    // 尚未定位：扫描这块映射内存找 cbSSAOParam2 特征。
+    // 取出该缓冲的映射记录（保持 MAPPED 只包含“当前确实处于映射中”的缓冲）。
     let entry = MAPPED.lock().ok().and_then(|mut g| {
         if let Some(pos) = g.iter().position(|m| m.res == res) {
             Some(g.remove(pos))
@@ -634,24 +626,45 @@ pub unsafe extern "system" fn on_unmap_buffer_region(
     let Some(m) = entry else {
         return;
     };
+    // 已定位过：按已知偏移直接补写（游戏每帧会重写原值）。
+    if let Some((kres, koff, kcap)) = MAP_KNOWN.lock().ok().and_then(|g| *g) {
+        if kres == res && kcap == m.cap && koff + (CB_WORDS * 4) as u64 <= m.cap as u64 {
+            let base = (m.ptr as *mut u8).add(koff as usize) as *mut f32;
+            let vals = std::slice::from_raw_parts_mut(base, CB_WORDS);
+            if is_cbssaoparam2(vals) {
+                apply_params(vals);
+                note_live("unmap-known");
+                return;
+            }
+        }
+    }
+    // 尚未定位：扫描这块映射内存找 cbSSAOParam2 特征。
+    if scan_mapped(&m).is_none() && n < 6 {
+        logger::log(&format!(
+            "[ERRE] xegtao diag unmap#{} res={:#x} cap={} no match",
+            n, m.res, m.cap
+        ));
+    }
+}
+
+/// 在已映射的缓冲里按特征定位 cbSSAOParam2，命中即改写并记录位置。
+unsafe fn scan_mapped(m: &MappedBuf) -> Option<u64> {
     if m.cap < CB_WORDS * 4 {
-        return;
+        return None;
     }
     // 限制累计扫描次数，避免大缓冲每帧空扫拖慢帧率。
     let budget = SCAN_BUDGET.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |b| {
         if b > 0 { Some(b - 1) } else { None }
     });
     if budget.is_err() {
-        return;
+        return None;
     }
-    // 只扫描前 8MB，16 字节步进。
     let limit = m.cap.min(8 * 1024 * 1024);
-    let mut off = 0usize;
     let end = limit - CB_WORDS * 4;
+    let mut off = 0usize;
     while off <= end {
         let base = (m.ptr as *mut u8).add(off) as *mut f32;
         let vals = std::slice::from_raw_parts_mut(base, CB_WORDS);
-        // 便宜的预筛：先看两行法线的长度与强度字段，命中再完整校验。
         let n5 = vals[20] * vals[20] + vals[21] * vals[21] + vals[22] * vals[22];
         if (0.25..=4.0).contains(&n5) && vals[9 * 4].abs() <= 4.0 && vals[17 * 4] >= 0.0 {
             if is_cbssaoparam2(vals) {
@@ -666,28 +679,25 @@ pub unsafe extern "system" fn on_unmap_buffer_region(
                 if let Ok(mut g) = MAP_KNOWN.lock() {
                     *g = Some((m.res, off as u64, m.cap));
                 }
-                note_live("unmap-scan");
+                note_live("map-scan");
                 if !MAP_FOUND.swap(true, Ordering::Relaxed) {
                     logger::log(&format!(
-                        "[ERRE] xegtao upload cb matched: res={:#x} off={} v9=({:.3},{:.3}) v17x={:.3} v18=({:.3},{:.3})",
-                        m.res, off, orig.0, orig.1, orig.2, orig.3, orig.4
+                        "[ERRE] xegtao upload cb matched: res={:#x} off={} cap={} v9=({:.3},{:.3}) v17x={:.3} v18=({:.3},{:.3})",
+                        m.res, off, m.cap, orig.0, orig.1, orig.2, orig.3, orig.4
                     ));
                 }
-                return;
+                return Some(off as u64);
             }
         }
         off += 16;
     }
-    if n < 6 {
+    if CNT_UNMAP.load(Ordering::Relaxed) < 6 {
         logger::log(&format!(
-            "[ERRE] xegtao diag unmap#{} res={:#x} cap={} scanned={} no match",
-            n, m.res, m.cap, limit
+            "[ERRE] xegtao diag scan#res={:#x} cap={} scanned={} no match",
+            m.res, m.cap, limit
         ));
     }
-    // 没找到则放回映射表，等下次（可能在 exec 时被动补写）
-    if let Ok(mut g) = MAPPED.lock() {
-        g.push(m);
-    }
+    None
 }
 
 fn note_live(why: &str) {
