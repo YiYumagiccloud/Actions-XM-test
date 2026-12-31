@@ -31,6 +31,7 @@ struct State {
     config: Config,
     dir: PathBuf,
     twins: Vec<Twin>,
+    xegtao: Vec<Twin>,
     gloss: Vec<Twin>,
     runtime: Runtime,
 }
@@ -79,21 +80,24 @@ pub extern "system" fn AddonInit(addon: *mut c_void, reshade: *mut c_void) -> bo
     let imgui_func = reshade::imgui_function_table();
     let imgui_bound = unsafe { imgui::bind(imgui_func) };
     let twins = twins::load_twins(&config, &dir);
+    let xegtao = twins::load_xegtao();
     let gloss = gloss::load();
     let runtime = Runtime::from_config(&config);
 
     logger::log(&format!(
-        "[ERRE] init: enabled={} exact_twin_length={} min_vanilla_bytes={} variant_mask=0x{:02x} variants={} gloss={} remove_gloss_clamp={} shadow32={} bias_scale={:.2} cull={}",
+        "[ERRE] init: enabled={} exact_twin_length={} min_vanilla_bytes={} variant_mask=0x{:02x} variants={} xegtao={} gloss={} remove_gloss_clamp={} shadow32={} bias_scale={:.2} cull={} ao_backend={}",
         config.enabled,
         config.exact_twin_length,
         config.min_vanilla_bytes,
         config.variant_mask,
         twins.len(),
+        xegtao.len(),
         gloss.len(),
         config.remove_gloss_clamp,
         config.shadow_depth32,
         config.shadow_depth_bias_scale,
         config.shadow_caster_cull,
+        if config.ao_backend == 1 { "FSS" } else { "XeGTAO" },
     ));
     logger::log(&format!(
         "[ERRE] dump: original AO shaders -> {} (ERRE_AO_*.dxbc, always on)",
@@ -113,6 +117,7 @@ pub extern "system" fn AddonInit(addon: *mut c_void, reshade: *mut c_void) -> bo
         config,
         dir,
         twins,
+        xegtao,
         gloss,
         runtime,
     });
@@ -265,11 +270,16 @@ unsafe extern "system" fn on_create_pipeline(
         variant_mask: s.variant_mask.load(Ordering::Relaxed),
         length_tolerance: 32,
     };
+    let ao_table: &[Twin] = if s.ao_backend.load(Ordering::Relaxed) == 1 {
+        &state.twins
+    } else {
+        &state.xegtao
+    };
     if replace_ps(
         subobject_count,
         subobjects,
         &state.config,
-        &state.twins,
+        ao_table,
         &state.gloss,
         filter,
         s.enabled.load(Ordering::Relaxed),
@@ -396,6 +406,18 @@ unsafe extern "system" fn on_overlay(_runtime: *mut c_void) {
     }
     if imgui::is_item_hovered() {
         imgui::tooltip(cz!("关闭后恢复游戏原生 SSAO，可用来对比画质与帧率"));
+    }
+
+    let mut backend = s.ao_backend.load(Ordering::Relaxed).clamp(0, 1);
+    let backends = [
+        cz!("XeGTAO（单 pass，新算法）"),
+        cz!("FSS GTAO（原方案，对照）"),
+    ];
+    if imgui::combo(cz!("AO 着色器方案"), &mut backend, &backends) {
+        s.ao_backend.store(backend, Ordering::Relaxed);
+    }
+    if imgui::is_item_hovered() {
+        imgui::tooltip(cz!("切换后需重载关卡/重启游戏才会重建管线；两种算法都使用游戏自带深度与法线"));
     }
 
     let mut profile = s.profile.load(Ordering::Relaxed);

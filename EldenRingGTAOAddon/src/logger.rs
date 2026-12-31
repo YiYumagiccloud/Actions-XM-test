@@ -14,19 +14,24 @@ static LOG_PATH: OnceLock<std::path::PathBuf> = OnceLock::new();
 static LOGGING: AtomicU64 = AtomicU64::new(0);
 static ADDON_MODULE: AtomicUsize = AtomicUsize::new(0);
 /// 插件（addon）所在目录；原版 AO 着色器转储直接写在这里，不依赖子目录创建权限。
-static ADDON_DIR: OnceLock<PathBuf> = OnceLock::new();
+static ADDON_DIR: OnceLock<std::sync::Mutex<PathBuf>> = OnceLock::new();
 
 pub fn init(path: &Path, enabled: bool, module: *mut c_void) {
     let _ = LOG_PATH.set(path.to_path_buf());
     if let Some(parent) = path.parent() {
-        let _ = ADDON_DIR.set(parent.to_path_buf());
+        let dir = ADDON_DIR.get_or_init(|| std::sync::Mutex::new(parent.to_path_buf()));
+        if let Ok(mut guard) = dir.lock() {
+            *guard = parent.to_path_buf();
+        }
     }
     LOGGING.store(u64::from(enabled), Ordering::Relaxed);
     ADDON_MODULE.store(module as usize, Ordering::Relaxed);
 }
 
-pub fn addon_dir() -> Option<&'static Path> {
-    ADDON_DIR.get().map(|p| p.as_path())
+pub fn addon_dir() -> Option<PathBuf> {
+    ADDON_DIR
+        .get()
+        .and_then(|d| d.lock().ok().map(|g| g.clone()))
 }
 
 /// 诊断用：把游戏**原始的** AO 像素着色器字节码一次性写到插件目录的
@@ -36,7 +41,8 @@ pub fn dump_shader(name: &str, bytes: &[u8]) {
     if name.is_empty() {
         return;
     }
-    let Some(dir) = ADDON_DIR.get() else { return };
+    let Some(dir) = addon_dir() else { return };
+    let dir = dir.as_path();
     let safe: String = name
         .chars()
         .map(|c| {
@@ -88,10 +94,11 @@ mod tests {
         let dir = std::env::temp_dir().join("erre_dump_test");
         let _ = std::fs::create_dir_all(&dir);
         let log = dir.join("ERRE.log");
+        let out = dir.join("ERRE_AO_ScreenSpaceAO2_WithNormal.dxbc");
         let _ = std::fs::remove_file(&log);
+        let _ = std::fs::remove_file(&out);
         init(&log, true, std::ptr::null_mut());
         dump_shader("ScreenSpaceAO2_WithNormal", b"DXBCtest");
-        let out = dir.join("ERRE_AO_ScreenSpaceAO2_WithNormal.dxbc");
         assert_eq!(std::fs::read(&out).unwrap(), b"DXBCtest");
         assert!(std::fs::read_to_string(&log)
             .unwrap()

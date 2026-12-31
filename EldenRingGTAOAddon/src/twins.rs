@@ -15,6 +15,8 @@ use crate::config::Config;
 use crate::logger;
 
 const TWINS_BIN: &[u8] = include_bytes!("../assets/er_gtao_twins.bin");
+/// XeGTAO single-pass replacement table (entries 1/2 replaced, 0/3 keep FSS GTAO).
+const XEGTAO_BIN: &[u8] = include_bytes!("../assets/er_xegtao_twins.bin");
 /// Order matches the four entries in the embedded `er_gtao_twins.bin`.
 const AO_NAMES: [&str; 4] = [
     "ScreenSpaceAO2_WithNormalReProj",
@@ -184,6 +186,12 @@ pub fn load_twins(cfg: &Config, dll_dir: &Path) -> Vec<Twin> {
     parse_table(TWINS_BIN, "embedded er_gtao_twins.bin")
 }
 
+/// Embedded XeGTAO table (same keys/original lengths as the FSS table, so the
+/// same matching/filtering code can be used; swap via `AoBackend` in ERRE.ini).
+pub fn load_xegtao() -> Vec<Twin> {
+    parse_table(XEGTAO_BIN, "embedded er_xegtao_twins.bin")
+}
+
 /// Longest-name-first match, because "ScreenSpaceAO2" is a substring of
 /// "ScreenSpaceAO2_ReProj" / "_WithNormal" / "_WithNormalReProj".
 fn name_index(ildn: &[u8], twins: &[Twin]) -> Option<usize> {
@@ -345,6 +353,26 @@ mod tests {
             assert_eq!(twin.hash_tail, AO_HASH_TAIL[i]);
             assert_eq!(twin.name, AO_NAMES[i]);
         }
+    }
+
+    #[test]
+    fn parses_xegtao_table() {
+        let twins = load_xegtao();
+        assert_eq!(twins.len(), 4);
+        assert_eq!(twins[1].name, "ScreenSpaceAO2_WithNormal");
+        assert_eq!(twins[2].name, "ScreenSpaceAO2");
+        assert_eq!(twins[1].original_len, 10499);
+        assert_eq!(twins[2].original_len, 9951);
+        for twin in &twins {
+            assert_eq!(&twin.replacement[0..4], b"DXBC");
+            assert_eq!(twin.replacement.len(), twin.replacement_len as usize);
+        }
+        // 0/3 保持 FSS GTAO，1/2 必须是新编译的 XeGTAO
+        let fss = embedded();
+        assert_eq!(twins[0].replacement, fss[0].replacement);
+        assert_eq!(twins[3].replacement, fss[3].replacement);
+        assert_ne!(twins[1].replacement, fss[1].replacement);
+        assert_ne!(twins[2].replacement, fss[2].replacement);
     }
 
     #[test]

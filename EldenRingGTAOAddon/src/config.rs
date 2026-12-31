@@ -33,6 +33,8 @@ pub struct Config {
     pub shadow_depth_bias_scale: f32,
     /// 阴影投射体剔除模式：-1 = 不修改，0 = none，1 = front，2 = back。
     pub shadow_caster_cull: i32,
+    /// AO 着色器方案：0 = XeGTAO 单 pass（默认），1 = FSS GTAO（原方案，对照）。
+    pub ao_backend: i32,
 }
 
 /// 画质档位预设（与中文面板下拉对应）。
@@ -54,6 +56,8 @@ const GTAO_KEYS: &[&str] = &[
     "log",
     "profile",
     "removeglossclamp",
+    "aobackend",
+    "aoalgorithm",
 ];
 
 const SHADOW_KEYS: &[&str] = &[
@@ -79,6 +83,7 @@ impl Default for Config {
             shadow_depth32: false,
             shadow_depth_bias_scale: 1.0,
             shadow_caster_cull: -1,
+            ao_backend: 0,
         }
     }
 }
@@ -130,6 +135,10 @@ fn parse_ini(dll_dir: &Path, cfg: &mut Config) {
                 ("gtao", "matchbylength") => cfg.match_by_length = flag,
                 ("gtao", "verifyaosignature") => cfg.verify_ao_signature = flag,
                 ("gtao", "logging" | "log") => cfg.logging = flag,
+                ("gtao", "aobackend" | "aoalgorithm") => {
+                    let v = value.to_ascii_lowercase();
+                    cfg.ao_backend = if v == "1" || v == "fss" || v == "legacy" { 1 } else { 0 };
+                }
                 ("compat" | "twins", "twinsfile" | "twins" | "shadertable") => {
                     if !value.is_empty() {
                         cfg.twins_file = Some(value.to_string());
@@ -174,7 +183,7 @@ impl Config {
 
     fn gtao_keys(&self, profile: i32) -> String {
         let mut s = String::new();
-        let pairs: [(&str, String); 8] = [
+        let pairs: [(&str, String); 9] = [
             ("Enabled", self.enabled.to_string()),
             ("Profile", profile.to_string()),
             ("ExactTwinLength", self.exact_twin_length.to_string()),
@@ -183,6 +192,10 @@ impl Config {
             ("VerifyAoSignature", self.verify_ao_signature.to_string()),
             ("Logging", self.logging.to_string()),
             ("RemoveGlossClamp", self.remove_gloss_clamp.to_string()),
+            (
+                "AoBackend",
+                if self.ao_backend == 1 { "FSS" } else { "XeGTAO" }.to_string(),
+            ),
         ];
         for (k, v) in pairs {
             s.push_str(&format!("{}={}\n", k, v));
@@ -273,6 +286,7 @@ mod tests {
         cfg.shadow_depth32 = true;
         cfg.shadow_depth_bias_scale = 0.5;
         cfg.shadow_caster_cull = 0;
+        cfg.ao_backend = 1;
         cfg.save(&dir, PROFILE_HIGH_ONLY).unwrap();
         let text = fs::read_to_string(ini_path(&dir)).unwrap();
         let mut parsed = Config::default();
@@ -281,6 +295,7 @@ mod tests {
         assert!(parsed.shadow_depth32);
         assert!((parsed.shadow_depth_bias_scale - 0.5).abs() < 1e-6);
         assert_eq!(parsed.shadow_caster_cull, 0);
+        assert_eq!(parsed.ao_backend, 1);
         // 再次保存不应重复段
         cfg.save(&dir, PROFILE_HIGH_ONLY).unwrap();
         let text2 = fs::read_to_string(ini_path(&dir)).unwrap();

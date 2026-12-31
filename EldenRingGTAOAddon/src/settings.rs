@@ -20,6 +20,8 @@ pub struct RuntimeSettings {
     pub profile: AtomicI32,
     /// 高光截断移除（RemoveGlossClamp）。
     pub gloss: AtomicBool,
+    /// AO 着色器方案：0 = XeGTAO，1 = FSS GTAO。
+    pub ao_backend: AtomicI32,
 }
 
 #[derive(Default)]
@@ -109,6 +111,7 @@ impl Runtime {
                 logging: AtomicBool::new(cfg.logging),
                 profile: AtomicI32::new(profile),
                 gloss: AtomicBool::new(cfg.remove_gloss_clamp),
+                ao_backend: AtomicI32::new(cfg.ao_backend),
             },
             stats: Mutex::new(Stats::default()),
         }
@@ -141,6 +144,7 @@ impl Runtime {
         cfg.verify_ao_signature = self.settings.verify_ao_signature.load(Ordering::Relaxed);
         cfg.logging = self.settings.logging.load(Ordering::Relaxed);
         cfg.remove_gloss_clamp = self.settings.gloss.load(Ordering::Relaxed);
+        cfg.ao_backend = self.settings.ao_backend.load(Ordering::Relaxed);
         cfg.shadow_depth32 = shadow::DEPTH32.load(Ordering::Relaxed);
         cfg.shadow_depth_bias_scale =
             shadow::BIAS_PERCENT.load(Ordering::Relaxed) as f32 / 100.0;
