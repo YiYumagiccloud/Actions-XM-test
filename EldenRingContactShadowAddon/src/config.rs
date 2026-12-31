@@ -12,9 +12,11 @@ pub struct Config {
     pub log_path: PathBuf,
     /// 可选外部替换表（同 `ERCS_TW1` 格式），留空使用内嵌表。
     pub twins_file: Option<String>,
+    /// 调试视图：替换为黑白诊断条码着色器（读回屏幕尺寸/深度/映射误差）。
+    pub debug_view: bool,
 }
 
-const KEYS: &[&str] = &["enabled", "logging", "twinsfile"];
+const KEYS: &[&str] = &["enabled", "logging", "twinsfile", "debugview"];
 
 impl Default for Config {
     fn default() -> Self {
@@ -23,6 +25,7 @@ impl Default for Config {
             logging: false,
             log_path: PathBuf::from("EldenRingContactShadow.log"),
             twins_file: None,
+            debug_view: false,
         }
     }
 }
@@ -58,6 +61,9 @@ fn parse_ini(dir: &Path, cfg: &mut Config) {
             match (section.as_str(), key.as_str()) {
                 ("contactshadow" | "contact", "enabled") => cfg.enabled = parse_bool(value),
                 ("contactshadow" | "contact", "logging" | "log") => cfg.logging = parse_bool(value),
+                ("contactshadow" | "contact", "debugview" | "debug") => {
+                    cfg.debug_view = parse_bool(value)
+                }
                 ("contactshadow" | "contact" | "compat", "twinsfile" | "table") => {
                     if !value.is_empty() {
                         cfg.twins_file = Some(value.to_string());
@@ -81,9 +87,10 @@ impl Config {
         let path = ini_path(dir);
         let existing = fs::read_to_string(&path).unwrap_or_default();
         let new_keys = format!(
-            "Enabled={}\nLogging={}\nTwinsFile={}\n",
+            "Enabled={}\nLogging={}\nDebugView={}\nTwinsFile={}\n",
             self.enabled,
             self.logging,
+            self.debug_view,
             self.twins_file.as_deref().unwrap_or("")
         );
         let out = rewrite_section(&existing, "ContactShadow", &new_keys, KEYS);
@@ -162,11 +169,13 @@ mod tests {
         let mut cfg = Config::default();
         cfg.enabled = false;
         cfg.logging = true;
+        cfg.debug_view = true;
         cfg.save(&dir).unwrap();
         let mut parsed = Config::default();
         parse_ini(&dir, &mut parsed);
         assert!(!parsed.enabled);
         assert!(parsed.logging);
+        assert!(parsed.debug_view);
         let text1 = fs::read_to_string(ini_path(&dir)).unwrap();
         cfg.save(&dir).unwrap();
         let text2 = fs::read_to_string(ini_path(&dir)).unwrap();

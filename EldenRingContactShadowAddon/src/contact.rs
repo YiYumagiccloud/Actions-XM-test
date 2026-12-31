@@ -11,6 +11,7 @@
 use crate::logger;
 
 const TABLE_BIN: &[u8] = include_bytes!("../assets/er_cs_twins.bin");
+const TABLE_DEBUG_BIN: &[u8] = include_bytes!("../assets/er_cs_debug.bin");
 
 pub struct Twin {
     #[allow(dead_code)]
@@ -107,9 +108,14 @@ pub fn parse_table(data: &[u8], label: &str) -> Vec<Twin> {
     out
 }
 
-/// 从内嵌表加载替换项。
+/// 从内嵌表加载替换项（正常接触阴影版）。
 pub fn load() -> Vec<Twin> {
     parse_table(TABLE_BIN, "embedded er_cs_twins.bin")
+}
+
+/// 从内嵌表加载调试诊断版（输出黑白条码，用于读回实机参数）。
+pub fn load_debug() -> Vec<Twin> {
+    parse_table(TABLE_DEBUG_BIN, "embedded er_cs_debug.bin")
 }
 
 /// 若原版 PS 属于已注入接触阴影的 `GXLightAcc_*` 着色器，返回替换后的 DXBC。
@@ -151,6 +157,18 @@ mod tests {
         ] {
             assert!(t.iter().any(|x| x.name == n), "missing {}", n);
         }
+    }
+
+    #[test]
+    fn debug_table_has_same_8_twins() {
+        let t = load_debug();
+        assert_eq!(t.len(), 8);
+        assert!(t.iter().all(|x| &x.replacement[0..4] == b"DXBC"));
+        // debug table must carry different bytecode than the shadow table
+        let normal = load();
+        let a = t.iter().find(|x| x.name == "GXLightAcc_DDirLight1").unwrap();
+        let b = normal.iter().find(|x| x.name == "GXLightAcc_DDirLight1").unwrap();
+        assert_ne!(a.replacement.len(), b.replacement.len());
     }
 
     #[test]

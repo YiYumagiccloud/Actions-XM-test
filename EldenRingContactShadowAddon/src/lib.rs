@@ -49,6 +49,7 @@ impl Stats {
 struct Runtime {
     enabled: AtomicBool,
     logging: AtomicBool,
+    debug_view: AtomicBool,
     stats: Mutex<Stats>,
 }
 
@@ -57,6 +58,7 @@ impl Runtime {
         Self {
             enabled: AtomicBool::new(cfg.enabled),
             logging: AtomicBool::new(cfg.logging),
+            debug_view: AtomicBool::new(cfg.debug_view),
             stats: Mutex::new(Stats {
                 total_replaced: 0,
                 hits: Vec::new(),
@@ -69,6 +71,7 @@ struct State {
     config: Config,
     dir: PathBuf,
     twins: Vec<Twin>,
+    debug_twins: Vec<Twin>,
     runtime: Runtime,
 }
 
@@ -132,12 +135,15 @@ pub extern "system" fn AddonInit(addon: *mut c_void, reshade: *mut c_void) -> bo
     let imgui_func = reshade::imgui_function_table();
     let imgui_bound = unsafe { imgui::bind(imgui_func) };
     let twins = load_twins(&config, &dir);
+    let debug_twins = contact::load_debug();
     let runtime = Runtime::from_config(&config);
 
     logger::log(&format!(
-        "[ECS] init: enabled={} twins={} logging={}",
+        "[ECS] init: enabled={} twins={} debug_twins={} debug_view={} logging={}",
         config.enabled,
         twins.len(),
+        debug_twins.len(),
+        config.debug_view,
         config.logging
     ));
     logger::log(&format!(
@@ -152,6 +158,7 @@ pub extern "system" fn AddonInit(addon: *mut c_void, reshade: *mut c_void) -> bo
         config,
         dir,
         twins,
+        debug_twins,
         runtime,
     });
     reshade::register_event(
@@ -203,7 +210,9 @@ unsafe extern "system" fn on_create_pipeline(
     if !state.runtime.enabled.load(Ordering::Relaxed) {
         return false;
     }
-    if subobjects.is_null() || state.twins.is_empty() {
+    let debug = state.runtime.debug_view.load(Ordering::Relaxed);
+    let twins = if debug { &state.debug_twins } else { &state.twins };
+    if subobjects.is_null() || twins.is_empty() {
         return false;
     }
     for i in 0..subobject_count as usize {
@@ -216,7 +225,7 @@ unsafe extern "system" fn on_create_pipeline(
             continue;
         }
         let ps = std::slice::from_raw_parts(desc.code, desc.code_size);
-        if let Some(rep) = contact::find_replacement(ps, &state.twins) {
+        if let Some(rep) = contact::find_replacement(ps, twins) {
             desc.code = rep.as_ptr();
             desc.code_size = rep.len();
             let name = contact::name_from_ildn(contact::dxbc_ildn(ps).as_deref(), "?");
@@ -228,10 +237,11 @@ unsafe extern "system" fn on_create_pipeline(
             };
             if first {
                 logger::log(&format!(
-                    "[ECS] replaced PS {} ({} -> {} bytes) via create_pipeline",
+                    "[ECS] replaced PS {} ({} -> {} bytes) via create_pipeline{}",
                     name,
                     ps.len(),
-                    rep.len()
+                    rep.len(),
+                    if debug { " [DEBUG VIEW]" } else { "" }
                 ));
             }
             return true;
@@ -283,6 +293,15 @@ unsafe extern "system" fn on_overlay(_runtime: *mut c_void) {
         logger::set_enabled(logging);
         save_state(state);
     }
+
+    let mut debug = state.runtime.debug_view.load(Ordering::Relaxed);
+    if imgui::checkbox(cz!("调试视图（黑白诊断条码，需重载关卡）"), &mut debug) {
+        state.runtime.debug_view.store(debug, Ordering::Relaxed);
+        save_state(state);
+    }
+    if imgui::is_item_hovered() {
+        imgui::tooltip(cz!("输出诊断条码：读回屏幕尺寸(W/H)、深度、ndc 映射误差；正常游玩请关闭"));
+    }
     imgui::spacing();
 
     let (total, hits) = {
@@ -295,6 +314,9 @@ unsafe extern "system" fn on_overlay(_runtime: *mut c_void) {
     }
     imgui::spacing();
     txt(&format!("内嵌替换表：{} 个 GXLightAcc_* 着色器", state.twins.len()));
+    if state.runtime.debug_view.load(Ordering::Relaxed) {
+        txt("当前为调试视图：画面为黑白诊断条码");
+    }
     txt("支持：DDirLight1 / DDirLightShadowed1 / _Cloud / DPointLight1 / DSpotLight1 等");
 }
 
@@ -302,6 +324,7 @@ fn save_state(state: &State) {
     let mut cfg = state.config.clone();
     cfg.enabled = state.runtime.enabled.load(Ordering::Relaxed);
     cfg.logging = state.runtime.logging.load(Ordering::Relaxed);
+    cfg.debug_view = state.runtime.debug_view.load(Ordering::Relaxed);
     if let Err(e) = cfg.save(&state.dir) {
         logger::log(&format!("[ECS] save config failed: {}", e));
     }

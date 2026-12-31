@@ -68,3 +68,32 @@ GitHub Actions 工作流：`.github/workflows/EldenRingContactShadowAddon_build.
 运行 ABI / 替换表匹配单元测试后交叉编译 Windows 64 位 DLL，并打包
 `EldenRingContactShadow.addon64`、`EldenRingContactShadow.ini`、`er_cs_twins.bin`、`README.md`
 为 `EldenRingContactShadow-Addon64` 产物。
+
+## 调试视图（诊断条码）
+
+把 `EldenRingContactShadow.ini` 里 `DebugView=1` 后重载关卡（或切换画质），
+8 个 `GXLightAcc_*` 着色器会替换为诊断版：不再输出光照，而是输出全屏黑白条码，
+用于从一张截图读回实机参数（黑白二值编码，不受色调映射/曝光影响）。
+
+条码布局（基于 `SV_Position` 绝对像素，按 1080p 显示）：
+
+- 行高 **48 px**，块宽 **96 px**；每 8 块为一个 8 位二进制数（块 0 是最低位）。
+- **第 0–5 行**（8 位数字，从 x 方向依次读 8 个黑白块，白=1，黑=0）：
+  - 行 0：`cbSceneParam` word1 `.z` 的 IEEE 指数位
+  - 行 1：word1 `.z` 的尾数高 8 位
+  - 行 2：word1 `.w` 的指数位
+  - 行 3：word1 `.w` 的尾数高 8 位
+  - 行 4：`sat(W / 4096)`，其中 `W = 1/word1.z`
+  - 行 5：`sat(H / 4096)`，其中 `H = 1/word1.w`
+- **第 6–14 行**（逐像素灰度，0=黑 1=白）：
+  - 行 6：映射误差 `< 2px` 标志（整行应为白 = 正常）
+  - 行 7：`|ndc| <= 1.05` 标志（整行应为白）
+  - 行 8：深度值在 `[0, 1.02]` 标志（整行应为白）
+  - 行 9：`sat(err/32)`，err 为用 W/H 反推的像素位置与 `SV_Position` 的偏差（整行应为黑）
+  - 行 10：`sat(ndc.x*0.5+0.5)`（左黑右白横向渐变）
+  - 行 11：`sat(0.5-ndc.y*0.5)`（上黑下白纵向渐变）
+  - 行 12：W/H 落在常见分辨率范围标志（整行应为白）
+  - 行 13：`sat(px0/4096)`、行 14：`sat(py0/2304)`（坐标斜坡校验）
+
+正常情况下整屏应出现规则的黑白块；如果画面仍是普通游戏画面，说明替换的
+着色器输出没有进入最终画面。读完数据后把 `DebugView` 改回 `0` 并重载关卡即可。

@@ -38,6 +38,7 @@ jobs:
         cp EldenRingContactShadowAddon/target/x86_64-pc-windows-gnu/release/er_cs_addon64.dll output/EldenRingContactShadow-Addon64/EldenRingContactShadow.addon64
         cp EldenRingContactShadowAddon/EldenRingContactShadow.ini output/EldenRingContactShadow-Addon64/EldenRingContactShadow.ini
         cp EldenRingContactShadowAddon/assets/er_cs_twins.bin output/EldenRingContactShadow-Addon64/er_cs_twins.bin
+        cp EldenRingContactShadowAddon/assets/er_cs_debug.bin output/EldenRingContactShadow-Addon64/er_cs_debug.bin
         cp EldenRingContactShadowAddon/README.md output/EldenRingContactShadow-Addon64/README.md
         ls -la output/EldenRingContactShadow-Addon64/
         x86_64-w64-mingw32-objdump -p output/EldenRingContactShadow-Addon64/EldenRingContactShadow.addon64 | grep -A8 '\[Ordinal/Name Pointer\] Table'
