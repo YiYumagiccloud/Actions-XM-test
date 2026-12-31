@@ -42,26 +42,29 @@ er_cs_twins.bin                  （内置替换表，若已编译进 DLL 可省
      `SpotLightMask1`、`SpotLightMaskShadowed1`
 4. 注入算法（移植自 ShaderInjector 的 `FastContactShadowClipSpace`，在视空间中实现；
    在原有光照累加 PS 末尾，不新增资源绑定/根签名改动）：
-   - 从 `cbLightAccParam`（b0）读取 ndc/深度→相机相对世界位置的矩阵（word 0..3）与
-     世界→视空间旋转矩阵（方向光族取 word 8..10；点光/聚光族取 word 4..6 的转置），
-     解析出 `Proj^-1 = R * M` 的稀疏参数，用深度纹理（SRV 1）重建视空间位置与线性眼深度；
+   - 从 `cbLightAccParam`（b0）读取 ndc/深度→相机相对世界位置的矩阵 M（word 0..3）与
+     世界→视空间旋转矩阵 R（两族均为 word 8..10），与游戏自身着色器一致地用四项点积
+     `N = R * M`（包含 R 行的 w 分量与 M 的 word3 分量）解析出 `Proj^-1` 的稀疏参数，
+     用深度纹理（SRV 1 通道 0）重建视空间位置与线性眼深度；
      屏幕分辨率取 `cbSceneParam`（b8）word 1 的 `.zw = 1/W, 1/H`（异常时回退 1920×1080）；
-   - 几何法线由相邻像素重建位置叉积得到；光源方向：方向光取 `cbLight`（b5）中该像素
-     `t4.w*255` 对应的光源方向（已是视空间），点光/聚光取 `cbLightAccLightParam`（b1）
-     的光源世界位置并转到视空间；
+   - 法线直接读取 G-buffer 法线（SRV 0 通道 0..2，`normalize(rgb*2-1)`，已是视空间），
+     不再用深度邻域重建；光源方向：方向光取 `cbLight`（b5）中该像素 `t4.w*255`
+     对应的光源方向（视空间）；点光/聚光用 M 重建世界位置，取 `cbLightAccLightParam`
+     （b1）word 0 的光源世界位置求方向，再乘 R 转到视空间；
    - **两端投影**：从像素位置沿法线做像素尺度偏置、沿光方向做偏置得到射线起点，
-     终点为 `起点 + 光方向 * 0.50m`；只投影两端到 clip space，并对近平面与左右上下
+     终点为 `起点 + 光方向 * 0.45m`；只投影两端到 clip space，并对近平面与左右上下
      四个视锥面做裁剪（`exitT`），屏幕投影长度不足 0.75px 时直接跳过；
-   - **屏幕空间步进**：12 步沿投影线段线性推进 uv；每步的视线深度用倒数插值做透视正确插值，
+   - **屏幕空间步进**：16 步沿投影线段线性推进 uv；每步的视线深度用倒数插值做透视正确插值，
      得到该步的深度区间 `[rayMin, rayMax]`；采样场景深度后做「深度区间重叠」判定：
      `rayMax > sceneEye + bias` 且 `rayMin < sceneEye + thickness` 即视为遮挡；
-   - **自适应厚度**：`thickness = clamp(0.001 + pixelFootprint * 25, max(0.001, bias), 0.012)`（米制，
-     偏置 `bias = max(1/W,1/H)*0.1 ≈ 0.09mm`），
+   - **自适应厚度**：`thickness = clamp(0.00065 + pixelFootprint * 25, max(0.00065, bias), 0.00325)`（米制，
+     与 ShaderInjector 方向光族默认值一致；偏置 `bias = max(1/W,1/H)*0.1 ≈ 0.05mm`），
      `pixelFootprint = 2 * sceneEye * (1/tanHalfFov) / 分辨率`，随像素足迹增长至上限；
    - **接收面自遮挡剔除**：跳过前 `0.5 + (1 - saturate(N·L))` 步（掠射角多跳），
      并丢弃落在起点像素内的采样；
-   - **距离衰减**：命中步的权重为 `(t)^2`，取最小值后三次方，`shadow = lerp(1, occ^3, 0.85)`，
-     同时乘到两个 `SV_Target` 的 RGB 颜色输出（直接光漫反射与高光），alpha 不动。
+   - **距离衰减与保险**：命中步的权重为 `(t)^2`，取最小值后三次方，`shadow = lerp(1, occ^3, 0.70)`，
+     并钳制 `shadow >= 0.30` 作为最后保险，避免任何异常输入把整屏压黑；同时乘到两个
+     `SV_Target` 的 RGB 颜色输出（直接光漫反射与高光），alpha 不动。
 5. 未覆盖的多光源变体（`PointLight2..12`、`SpotLight2..4` 等）保持原样，
    游戏内会表现为此类多光源 pass 不产生接触阴影（太阳方向光与单光源点/聚光正常）。
 
