@@ -96,6 +96,12 @@ pub extern "system" fn AddonInit(addon: *mut c_void, reshade: *mut c_void) -> bo
         config.shadow_caster_cull,
     ));
     logger::log(&format!(
+        "[ERRE] dump: original AO shaders -> {} (ERRE_AO_*.dxbc, always on)",
+        logger::addon_dir()
+            .map(|d| d.display().to_string())
+            .unwrap_or_else(|| "?".to_string())
+    ));
+    logger::log(&format!(
         "[ERRE] ui: overlay_api={} imgui_export={} imgui_table={} ready={}",
         reshade::overlay_api_available(),
         imgui_func.is_some(),
@@ -213,12 +219,39 @@ unsafe extern "system" fn on_create_resource_view(
 
 /// bool (api::device *device, api::pipeline_layout layout,
 ///       uint32_t subobject_count, const api::pipeline_subobject *subobjects)
+/// 把游戏原始的 AO 像素着色器（替换前）一次性导出到插件目录。
+/// 仅匹配 `ScreenSpaceAO2*` / `GXLightDeferredAO*`，不受 GTAO/Gloss 开关与 Logging 影响。
+unsafe fn dump_original_ao_shaders(subobject_count: u32, subobjects: *const PipelineSubobject) {
+    if subobjects.is_null() {
+        return;
+    }
+    for i in 0..subobject_count as usize {
+        let obj = &*subobjects.add(i);
+        if obj.ty != PIPELINE_SUBOBJECT_PIXEL_SHADER || obj.count < 1 || obj.data.is_null() {
+            continue;
+        }
+        let desc = &*(obj.data as *const ShaderDesc);
+        if desc.code.is_null() || desc.code_size < 32 || desc.code_size > 4 * 1024 * 1024 {
+            continue;
+        }
+        let ps = std::slice::from_raw_parts(desc.code, desc.code_size);
+        let Some((ildn, _, _)) = twins::dxbc_info(ps) else { continue };
+        let name = twins::name_from_ildn(ildn.as_deref(), "");
+        if name.starts_with("ScreenSpaceAO2") || name.starts_with("GXLightDeferredAO") {
+            logger::dump_shader(&name, ps);
+        }
+    }
+}
+
 unsafe extern "system" fn on_create_pipeline(
     _device: *mut c_void,
     _layout: u64,
     subobject_count: u32,
     subobjects: *const PipelineSubobject,
 ) -> bool {
+    // 先转储原版 AO（此时 desc.code 仍是游戏原始字节码，尚未被替换）。
+    dump_original_ao_shaders(subobject_count, subobjects);
+
     // 阴影增强不依赖 GTAO 总开关。
     let mut modified = shadow::on_create_pipeline(subobject_count, subobjects);
 
@@ -347,6 +380,12 @@ unsafe extern "system" fn on_overlay(_runtime: *mut c_void) {
     imgui::text(cz!("ERRE 渲染增强"));
     imgui::separator();
     txt("修改设置后，已创建的管线/资源不会自动重建；请重载关卡（或切换画质）让改动生效。");
+    if let Some(d) = logger::addon_dir() {
+        txt(&format!(
+            "原版 AO 着色器已导出到插件目录：{}（ERRE_AO_*.dxbc）",
+            d.display()
+        ));
+    }
     imgui::spacing();
 
     // ---------------- GTAO ----------------
