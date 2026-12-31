@@ -26,6 +26,12 @@ pub const EVENT_INIT_PIPELINE: u32 = 26;
 pub const EVENT_BIND_PIPELINE: u32 = 42;
 /// `addon_event::push_descriptors`。
 pub const EVENT_PUSH_DESCRIPTORS: u32 = 47;
+/// `addon_event::push_constants`（根 32 位常量，仅诊断用）。
+pub const EVENT_PUSH_CONSTANTS: u32 = 46;
+/// `addon_event::bind_descriptor_tables`（描述符表，仅诊断用）。
+pub const EVENT_BIND_DESCRIPTOR_TABLES: u32 = 48;
+/// `addon_event::execute_command_list`（GPU 提交前，用于补写常量缓冲）。
+pub const EVENT_EXECUTE_COMMAND_LIST: u32 = 72;
 
 const DESC_CONSTANT_BUFFER: u32 = 6;
 const MAX_PIPELINES: usize = 8;
@@ -42,11 +48,25 @@ pub static POWER: AtomicU32 = AtomicU32::new(2.0f32.to_bits());
 
 /// 成功注入次数；> 0 表示实时调参已生效。
 pub static LIVE_PATCHED: AtomicU32 = AtomicU32::new(0);
-static SEEN_PUSH: AtomicU32 = AtomicU32::new(0);
 static DIAG_LOGS: AtomicU32 = AtomicU32::new(0);
+static DIAG_MATCH_LOG: AtomicBool = AtomicBool::new(false);
 static CUR_AO: AtomicBool = AtomicBool::new(false);
 static PIPELINES: [AtomicUsize; MAX_PIPELINES] = [const { AtomicUsize::new(0) }; MAX_PIPELINES];
 static BLOBS: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+
+// 诊断计数：确认游戏把常量缓冲走哪条绑定路径。
+static CNT_PUSH: AtomicU32 = AtomicU32::new(0);
+static CNT_PUSH_AO: AtomicU32 = AtomicU32::new(0);
+static CNT_TABLE: AtomicU32 = AtomicU32::new(0);
+static CNT_TABLE_AO: AtomicU32 = AtomicU32::new(0);
+static CNT_CONST: AtomicU32 = AtomicU32::new(0);
+static CNT_EXEC: AtomicU32 = AtomicU32::new(0);
+static KNOWN_MISSES: AtomicU32 = AtomicU32::new(0);
+
+/// 已确认的 cbSSAOParam2 位置（ID3D12Resource 指针, 缓冲内偏移）。
+static KNOWN: Mutex<Option<(usize, u64)>> = Mutex::new(None);
+/// 在 AO 管线绑定期间出现过的根 CBV 候选，提交时按内容再验证（应对录制后才填充的缓冲）。
+static CANDIDATES: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
 
 pub fn load_params(cfg: &crate::config::Config) {
     STRENGTH.store(cfg.ao_strength.clamp(0.0, 1.5).to_bits(), Ordering::Relaxed);
@@ -179,10 +199,21 @@ pub unsafe extern "system" fn on_push_descriptors(
     layout_param: u32,
     update: *const DescriptorTableUpdate,
 ) {
-    if update.is_null() || !CUR_AO.load(Ordering::Relaxed) {
+    if update.is_null() {
         return;
     }
+    let seq = CNT_PUSH.fetch_add(1, Ordering::Relaxed);
     let u = &*update;
+    if seq < 24 {
+        logger::log(&format!(
+            "[ERRE] xegtao diag push#{} param={} ty={} count={} ao={}",
+            seq,
+            layout_param,
+            u.ty,
+            u.count,
+            CUR_AO.load(Ordering::Relaxed) as u8
+        ));
+    }
     if u.ty != DESC_CONSTANT_BUFFER || u.count != 1 || u.descriptors.is_null() {
         return;
     }
@@ -190,8 +221,154 @@ pub unsafe extern "system" fn on_push_descriptors(
     if range.buffer == 0 {
         return;
     }
-    let seq = SEEN_PUSH.fetch_add(1, Ordering::Relaxed);
-    patch_range(range, layout_param, seq < 8);
+    let res = range.buffer as usize;
+    let off = range.offset;
+    let ao = CUR_AO.load(Ordering::Relaxed);
+    if ao {
+        CNT_PUSH_AO.fetch_add(1, Ordering::Relaxed);
+    }
+    if let Some((kres, koff)) = known_cb() {
+        if kres == res && koff == off {
+            if patch_cb(res, off, "push-known") {
+                return;
+            }
+        }
+    }
+    if ao || seq < 64 {
+        if patch_cb(res, off, &format!("push param={}", layout_param)) {
+            remember_known(res, off);
+        } else if ao {
+            remember_candidate(res, off);
+        }
+    }
+}
+
+/// void (command_list, stages, layout, layout_param, first, count, values)
+pub unsafe extern "system" fn on_push_constants(
+    _cmd_list: *mut c_void,
+    _stages: u32,
+    _layout: u64,
+    layout_param: u32,
+    first: u32,
+    count: u32,
+    values: *const u32,
+) {
+    let n = CNT_CONST.fetch_add(1, Ordering::Relaxed);
+    if n < 8 {
+        let v0 = if values.is_null() || count == 0 {
+            0u32
+        } else {
+            *values
+        };
+        logger::log(&format!(
+            "[ERRE] xegtao diag const#{} param={} first={} count={} v0={:#x}",
+            n, layout_param, first, count, v0
+        ));
+    }
+}
+
+/// void (command_list, stages, layout, first, count, tables, dynamic_offset_count, dynamic_offsets)
+pub unsafe extern "system" fn on_bind_descriptor_tables(
+    _cmd_list: *mut c_void,
+    _stages: u32,
+    _layout: u64,
+    first: u32,
+    count: u32,
+    _tables: *const u64,
+    _dynamic_offset_count: u32,
+    _dynamic_offsets: *const u32,
+) {
+    let n = CNT_TABLE.fetch_add(1, Ordering::Relaxed);
+    let ao = CUR_AO.load(Ordering::Relaxed);
+    if ao {
+        CNT_TABLE_AO.fetch_add(1, Ordering::Relaxed);
+    }
+    if n < 16 {
+        logger::log(&format!(
+            "[ERRE] xegtao diag table#{} param={} count={} ao={}",
+            n, first, count, ao as u8
+        ));
+    }
+}
+
+/// void (queue, command_list)
+pub unsafe extern "system" fn on_execute_command_list(
+    _queue: *mut c_void,
+    _cmd_list: *mut c_void,
+) {
+    let n = CNT_EXEC.fetch_add(1, Ordering::Relaxed);
+
+    // 优先补写已确认的缓冲（游戏每帧重写原始内容，需每帧重打）。
+    if let Some((res, off)) = known_cb() {
+        if patch_cb(res, off, "exec") {
+            KNOWN_MISSES.store(0, Ordering::Relaxed);
+        } else {
+            let miss = KNOWN_MISSES.fetch_add(1, Ordering::Relaxed) + 1;
+            if miss == 60 {
+                logger::log("[ERRE] xegtao cb location stale, rescan");
+                if let Ok(mut g) = KNOWN.lock() {
+                    *g = None;
+                }
+            }
+        }
+    }
+
+    // 未确认时，重试 AO 管线期间记录过的候选（内容在录制后才填充的情况）。
+    if known_cb().is_none() {
+        let cands: Vec<(usize, u64)> = CANDIDATES
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        for (res, off) in cands {
+            if patch_cb(res, off, "exec-cand") {
+                remember_known(res, off);
+                break;
+            }
+        }
+    }
+
+    if n == 300 {
+        logger::log(&format!(
+            "[ERRE] xegtao diag totals: push={} push_ao={} table={} table_ao={} const={} exec={} known={} live={}",
+            CNT_PUSH.load(Ordering::Relaxed),
+            CNT_PUSH_AO.load(Ordering::Relaxed),
+            CNT_TABLE.load(Ordering::Relaxed),
+            CNT_TABLE_AO.load(Ordering::Relaxed),
+            CNT_CONST.load(Ordering::Relaxed),
+            n,
+            known_cb().is_some() as u8,
+            LIVE_PATCHED.load(Ordering::Relaxed)
+        ));
+    }
+}
+
+fn known_cb() -> Option<(usize, u64)> {
+    KNOWN.lock().ok().and_then(|g| *g)
+}
+
+fn remember_known(res: usize, off: u64) {
+    if let Ok(mut g) = KNOWN.lock() {
+        let changed = *g != Some((res, off));
+        *g = Some((res, off));
+        drop(g);
+        if changed {
+            logger::log(&format!(
+                "[ERRE] xegtao cb located: res={:#x} off={}",
+                res, off
+            ));
+        }
+    }
+}
+
+fn remember_candidate(res: usize, off: u64) {
+    if let Ok(mut c) = CANDIDATES.lock() {
+        if !c.iter().any(|&(r, o)| r == res && o == off) {
+            if c.len() >= 8 {
+                c.remove(0);
+            }
+            c.push((res, off));
+        }
+    }
 }
 
 fn finite_all(v: &[f32]) -> bool {
@@ -259,25 +436,42 @@ pub fn apply_params(v: &mut [f32]) {
 /// 通过 ID3D12Resource 的 COM 虚表调用 Map/Unmap（vtable: 8 = Map, 9 = Unmap），
 /// 直接改写游戏上传堆里当前帧的常量缓冲数据。ReShade 的 `api::resource` 句柄
 /// 就是原始 ID3D12Resource 指针（见 ReShade d3d12_impl_type_convert.hpp）。
-unsafe fn patch_range(range: &BufferRange, layout_param: u32, diag: bool) {
-    let obj = range.buffer as *mut c_void;
+unsafe fn patch_cb(resource: usize, offset: u64, why: &str) -> bool {
+    let obj = resource as *mut c_void;
+    if obj.is_null() {
+        return false;
+    }
     let vtbl = *(obj as *const *const *const c_void);
     if vtbl.is_null() {
-        return;
+        return false;
     }
     let map_fn: extern "system" fn(*mut c_void, u32, *const c_void, *mut *mut c_void) -> i32 =
         std::mem::transmute(*vtbl.add(8));
     let mut data: *mut c_void = std::ptr::null_mut();
     let hr = map_fn(obj, 0, std::ptr::null(), &mut data);
     if hr < 0 || data.is_null() {
-        return;
+        return false;
     }
-    let base = (data as *mut u8).add(range.offset as usize) as *mut f32;
+    if offset > 64 * 1024 * 1024 {
+        let unmap_fn: extern "system" fn(*mut c_void, u32, *const c_void) =
+            std::mem::transmute(*vtbl.add(9));
+        unmap_fn(obj, 0, std::ptr::null());
+        return false;
+    }
+    let base = (data as *mut u8).add(offset as usize) as *mut f32;
     let vals = std::slice::from_raw_parts_mut(base, CB_WORDS);
     let ok = is_cbssaoparam2(vals);
     if ok {
         apply_params(vals);
     }
+    let v9 = (vals[9 * 4], vals[9 * 4 + 1]);
+    let v17 = (vals[17 * 4], vals[17 * 4 + 1], vals[17 * 4 + 2]);
+    let v18 = (vals[18 * 4], vals[18 * 4 + 1]);
+    let row_n = [
+        dot3(&vals[20..23], &vals[20..23]).sqrt(),
+        dot3(&vals[24..27], &vals[24..27]).sqrt(),
+        dot3(&vals[28..31], &vals[28..31]).sqrt(),
+    ];
     let unmap_fn: extern "system" fn(*mut c_void, u32, *const c_void) =
         std::mem::transmute(*vtbl.add(9));
     unmap_fn(obj, 0, std::ptr::null());
@@ -286,30 +480,27 @@ unsafe fn patch_range(range: &BufferRange, layout_param: u32, diag: bool) {
         let n = LIVE_PATCHED.fetch_add(1, Ordering::Relaxed);
         if n == 0 {
             logger::log(&format!(
-                "[ERRE] xegtao live params active: strength={:.2} radius={:.2} falloff={:.2} power={:.2} (param={} offset={})",
+                "[ERRE] xegtao live params active: strength={:.2} radius={:.2} falloff={:.2} power={:.2} via={}",
                 strength(),
                 radius(),
                 falloff(),
                 power(),
-                layout_param,
-                range.offset
+                why
             ));
         }
-    } else if diag && DIAG_LOGS.fetch_add(1, Ordering::Relaxed) < 8 {
+        if !DIAG_MATCH_LOG.swap(true, Ordering::Relaxed) {
+            logger::log(&format!(
+                "[ERRE] xegtao cb matched: v9=({:.3},{:.3}) v17=({:.3},{:.3},{:.3}) v18=({:.3},{:.3}) rowN=({:.3},{:.3},{:.3}) via={}",
+                v9.0, v9.1, v17.0, v17.1, v17.2, v18.0, v18.1, row_n[0], row_n[1], row_n[2], why
+            ));
+        }
+    } else if DIAG_LOGS.fetch_add(1, Ordering::Relaxed) < 8 {
         logger::log(&format!(
-            "[ERRE] xegtao cb candidate param={} offset={} rejected: v9=({:.3},{:.3}) v17x={:.3} v18=({:.3},{:.3}) rowN=({:.3},{:.3},{:.3})",
-            layout_param,
-            range.offset,
-            vals[9 * 4],
-            vals[9 * 4 + 1],
-            vals[17 * 4],
-            vals[18 * 4],
-            vals[18 * 4 + 1],
-            dot3(&vals[20..23], &vals[20..23]).sqrt(),
-            dot3(&vals[24..27], &vals[24..27]).sqrt(),
-            dot3(&vals[28..31], &vals[28..31]).sqrt(),
+            "[ERRE] xegtao cb candidate rejected via={} v9=({:.3},{:.3}) v17x={:.3} v18=({:.3},{:.3}) rowN=({:.3},{:.3},{:.3})",
+            why, v9.0, v9.1, v17.0, v18.0, v18.1, row_n[0], row_n[1], row_n[2]
         ));
     }
+    ok
 }
 
 #[cfg(test)]

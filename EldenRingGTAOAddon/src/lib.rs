@@ -172,6 +172,21 @@ pub extern "system" fn AddonInit(addon: *mut c_void, reshade: *mut c_void) -> bo
         xegtao::EVENT_PUSH_DESCRIPTORS,
         xegtao::on_push_descriptors as *mut c_void,
     );
+    reshade::register_event(
+        addon,
+        xegtao::EVENT_PUSH_CONSTANTS,
+        xegtao::on_push_constants as *mut c_void,
+    );
+    reshade::register_event(
+        addon,
+        xegtao::EVENT_BIND_DESCRIPTOR_TABLES,
+        xegtao::on_bind_descriptor_tables as *mut c_void,
+    );
+    reshade::register_event(
+        addon,
+        xegtao::EVENT_EXECUTE_COMMAND_LIST,
+        xegtao::on_execute_command_list as *mut c_void,
+    );
     // 参考 RenoDX：注册独立命名窗口，按 Home 打开 ReShade 后直接可见；
     // 同时保留 title = null，使「插件」页本插件条目下也有同一套设置。
     let named_ok = reshade::register_overlay_for_addon(
@@ -210,6 +225,18 @@ pub extern "system" fn AddonUninit(addon: *mut c_void, _reshade: *mut c_void) {
         (
             xegtao::EVENT_PUSH_DESCRIPTORS,
             xegtao::on_push_descriptors as *mut c_void,
+        ),
+        (
+            xegtao::EVENT_PUSH_CONSTANTS,
+            xegtao::on_push_constants as *mut c_void,
+        ),
+        (
+            xegtao::EVENT_BIND_DESCRIPTOR_TABLES,
+            xegtao::on_bind_descriptor_tables as *mut c_void,
+        ),
+        (
+            xegtao::EVENT_EXECUTE_COMMAND_LIST,
+            xegtao::on_execute_command_list as *mut c_void,
         ),
     ] {
         reshade::unregister_event(addon, event, cb);
