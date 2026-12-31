@@ -299,22 +299,29 @@ fn detect_game_version() {
     }
 
     unsafe {
-        // 与原版完全一致的两级指针解引用
-        let p = match read_usize(matches[0]) {
-            Some(v) => v,
-            None => return,
-        };
+        // 与原版 180015af2~180015af8 一致：matches[0] 本身即基址 p，
+        // eax = [p - 0x15]，rdx = [rax + p - 0x11] 指向版本字符串。
+        let p = matches[0];
         let off = match read_u32(p.wrapping_sub(0x15)) {
             Some(v) => v as usize,
-            None => return,
+            None => {
+                log_msg(LEVEL_ERROR, "Could not resolve game version offset");
+                return;
+            }
         };
         let ver_ptr = match read_usize(p.wrapping_sub(0x11).wrapping_add(off)) {
             Some(v) => v,
-            None => return,
+            None => {
+                log_msg(LEVEL_ERROR, "Could not resolve game version pointer");
+                return;
+            }
         };
         let ver = match read_cstr(ver_ptr, 255) {
             Some(v) => v,
-            None => return,
+            None => {
+                log_msg(LEVEL_ERROR, "Could not read game version string");
+                return;
+            }
         };
         let buf = std::ptr::addr_of_mut!(GAME_VERSION_BUF);
         let len = ver.len().min(255);
