@@ -149,7 +149,7 @@ public sealed class BreakdownOverlay : Control
 
         // 底部操作提示
         var hint = new FormattedText(
-            "材质分解视图 · 点击任意条带放大查看该通道 · 点击「原始渲染」条带或按 B 返回正常渲染",
+            "材质分解选择 · 点击任意条带全屏查看该通道 · 不作选择再点右上角 /// 或按 B 返回原始视图",
             CultureInfo.CurrentUICulture,
             FlowDirection.LeftToRight,
             RegularFace,
@@ -217,7 +217,7 @@ public sealed class BreakdownOverlay : Control
 
         // 右下角：操作提示
         var hint = new FormattedText(
-            "点击右上角按钮或按 B 返回正常渲染 · Esc 回到分解条带",
+            "再点右上角 /// 或按 B 返回条带选择界面 · Esc 同样返回选择界面",
             CultureInfo.CurrentUICulture,
             FlowDirection.LeftToRight,
             RegularFace,

@@ -15,24 +15,10 @@
     <!-- ===================== 顶部命令栏 ===================== -->
     <Border Grid.Row="0" Background="{StaticResource Surface1Brush}"
             BorderBrush="{StaticResource StrokeBrush}" BorderThickness="0,0,0,1">
-      <Grid ColumnDefinitions="Auto,*,Auto" Margin="12,0">
-
-        <!-- 品牌 -->
-        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
-          <Border Width="26" Height="26" CornerRadius="7">
-            <Border.Background>
-              <LinearGradientBrush StartPoint="0%,0%" EndPoint="100%,100%">
-                <GradientStop Color="#2ED088" Offset="0"/>
-                <GradientStop Color="#147A4E" Offset="1"/>
-              </LinearGradientBrush>
-            </Border.Background>
-            <TextBlock Text="DS" FontSize="11.5" FontWeight="Bold" Foreground="#FFFFFF"
-                       HorizontalAlignment="Center" VerticalAlignment="Center" LetterSpacing="0.4"/>
-          </Border>
-        </StackPanel>
+      <Grid ColumnDefinitions="*,Auto" Margin="12,0">
 
         <!-- 文件与视角操作 -->
-        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" Margin="16,0,0,0" VerticalAlignment="Center">
+        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
           <Button x:Name="OpenButton" Classes="accent" Content="打开文件" Click="OnOpenClicked"
                   ToolTip.Tip="选择模型文件（Ctrl+O），支持多选"/>
           <Button x:Name="AddButton" Classes="subtle" Content="添加部件" Click="OnAddClicked"
@@ -43,7 +29,7 @@
         </StackPanel>
 
         <!-- 视口开关 -->
-        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
           <Border Background="{StaticResource Surface2Brush}" BorderBrush="{StaticResource StrokeBrush}"
                   BorderThickness="1" CornerRadius="7" Padding="2">
             <StackPanel Orientation="Horizontal" Spacing="2">
@@ -137,11 +123,11 @@
 
         <!-- 视口右侧浮动工具（ArtStation 风格） -->
         <StackPanel HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,12,12,0" Spacing="8">
-          <ToggleButton x:Name="BreakdownButton" Classes="viewerTool" IsCheckedChanged="OnBreakdownChanged"
-                        ToolTip.Tip="材质分解视图（B）：斜切条带对比 法线 / 反照率 / 反射率 / 光泽 / 拓扑 / 原始渲染；点击条带可全屏查看该通道">
+          <Button x:Name="BreakdownButton" Classes="viewerTool" Click="OnBreakdownClicked"
+                  ToolTip.Tip="材质分解视图（B）：进入条带选择界面，点击条带全屏查看该通道；再点此按钮回到选择界面，若已在选择界面则返回原始视图">
             <Path Width="20" Height="20" Stretch="Uniform" Stroke="#F2F5F8" StrokeThickness="1.7"
                   StrokeLineCap="Round" Data="M8.6 3 L4.2 17 M14.2 3 L9.8 17 M19.8 3 L15.4 17"/>
-          </ToggleButton>
+          </Button>
         </StackPanel>
       </Grid>
 
@@ -175,7 +161,7 @@
               <Border DockPanel.Dock="Bottom" BorderBrush="{StaticResource StrokeBrush}" BorderThickness="0,1,0,0"
                       Padding="14,9,14,10">
                 <TextBlock FontSize="10.5" Foreground="{StaticResource TextTertiaryBrush}" TextWrapping="Wrap"
-                           LineHeight="16" Text="点击任意贴图可打开查看器逐通道查看 R / G / B / A；点击视口右上角的分解按钮可在斜切条带里对比各材质通道，并点击条带全屏查看。"/>
+                           LineHeight="16" Text="点击任意贴图可打开查看器逐通道查看 R / G / B / A；点击视口右上角的分解按钮进入材质分解选择界面，点击任意条带可全屏查看该材质通道。"/>
               </Border>
               <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                 <StackPanel Margin="8,0,8,8" Spacing="1">
