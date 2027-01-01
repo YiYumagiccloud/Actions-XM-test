@@ -153,6 +153,14 @@ public sealed class ModelViewControl : Panel
         RequestRender(false);
     }
 
+    /// <summary>切换材质分解视图（斜切条带：法线 / 反照率 / 反射率 / 光泽 / 拓扑）。</summary>
+    public void SetBreakdown(bool enabled)
+    {
+        if (_settings.Breakdown == enabled) return;
+        _settings.Breakdown = enabled;
+        RequestRender(false);
+    }
+
     public void ResetCamera()
     {
         if (_scene == null) return;
@@ -213,6 +221,7 @@ public sealed class ModelViewControl : Panel
         UseTextures = _settings.UseTextures,
         Wireframe = _settings.Wireframe,
         Exposure = _settings.Exposure,
+        Breakdown = _settings.Breakdown,
     };
 
     // ================= GPU 路径回调 =================

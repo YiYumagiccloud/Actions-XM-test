@@ -161,6 +161,35 @@
       <Setter Property="BorderBrush" Value="#389A70"/>
     </Style>
 
+    <!-- 视口浮动工具按钮（材质分解） -->
+    <Style Selector="ToggleButton.viewerTool">
+      <Setter Property="Width" Value="36"/>
+      <Setter Property="Height" Value="36"/>
+      <Setter Property="MinHeight" Value="0"/>
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="CornerRadius" Value="18"/>
+      <Setter Property="Background" Value="#CC1B1F25"/>
+      <Setter Property="BorderBrush" Value="#3D4651"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Foreground" Value="#F2F5F8"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+    <Style Selector="ToggleButton.viewerTool:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#E6252A32"/>
+      <Setter Property="BorderBrush" Value="#5A6572"/>
+      <Setter Property="Foreground" Value="#FFFFFF"/>
+    </Style>
+    <Style Selector="ToggleButton.viewerTool:checked /template/ ContentPresenter">
+      <Setter Property="Background" Value="#E61B3A2C"/>
+      <Setter Property="BorderBrush" Value="#3FAF7E"/>
+      <Setter Property="Foreground" Value="#C4F3DA"/>
+    </Style>
+    <Style Selector="ToggleButton.viewerTool:checked:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#E6204434"/>
+      <Setter Property="BorderBrush" Value="#4DC48F"/>
+    </Style>
+
     <!-- 列表行 -->
     <Style Selector="Border.row">
       <Setter Property="CornerRadius" Value="6"/>

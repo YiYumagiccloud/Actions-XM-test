@@ -21,6 +21,8 @@ public partial class MainWindow : Window
     private ModelViewControl _view = null!;
     private Button _openButton = null!, _addButton = null!, _resetButton = null!, _shotButton = null!;
     private ToggleButton _wireToggle = null!, _gridToggle = null!, _texToggle = null!;
+    private ToggleButton _breakdownButton = null!;
+    private BreakdownOverlay _breakdownOverlay = null!;
     private ToggleButton _tabTextures = null!, _tabParts = null!;
     private DockPanel _texturePage = null!, _partsPage = null!;
     private StackPanel _textureList = null!, _partsPanel = null!, _warningList = null!;
@@ -84,6 +86,9 @@ public partial class MainWindow : Window
         _wireToggle = C<ToggleButton>("WireToggle");
         _gridToggle = C<ToggleButton>("GridToggle");
         _texToggle = C<ToggleButton>("TexToggle");
+        _breakdownButton = C<ToggleButton>("BreakdownButton");
+        _breakdownOverlay = C<BreakdownOverlay>("BreakdownOverlay");
+        _breakdownButton.IsEnabled = false;
         _tabTextures = C<ToggleButton>("TabTextures");
         _tabParts = C<ToggleButton>("TabParts");
         _texturePage = C<DockPanel>("TexturePage");
@@ -230,6 +235,7 @@ public partial class MainWindow : Window
             _emptyPanel.IsVisible = false;
             _viewHud.IsVisible = true;
             _viewHint.IsVisible = true;
+            ApplyBreakdownState(_breakdownButton.IsChecked == true, updateStatus: false);
             RefreshSceneUi(sw.ElapsedMilliseconds);
         }
         catch (Exception ex)
@@ -271,6 +277,7 @@ public partial class MainWindow : Window
         _wireToggle.IsEnabled = enabled;
         _gridToggle.IsEnabled = enabled;
         _texToggle.IsEnabled = enabled;
+        _breakdownButton.IsEnabled = enabled && _scene != null;
     }
 
     // ================= 场景信息 =================
@@ -659,6 +666,30 @@ public partial class MainWindow : Window
         _view.SetUseTextures(_texToggle.IsChecked == true);
     }
 
+    private void OnBreakdownChanged(object? sender, RoutedEventArgs e)
+    {
+        if (!_ready) return;
+        ApplyBreakdownState(_breakdownButton.IsChecked == true);
+    }
+
+    /// <summary>切换材质分解视图：视口斜切分条带显示各材质通道，同时显示/隐藏叠加标签与 HUD。</summary>
+    private void ApplyBreakdownState(bool on, bool updateStatus = true)
+    {
+        _view.SetBreakdown(on);
+        bool active = on && _scene != null;
+        _breakdownOverlay.IsVisible = active;
+        if (_scene != null)
+        {
+            _viewHud.IsVisible = !active;
+            _viewHint.IsVisible = !active;
+        }
+        if (!updateStatus) return;
+        if (active)
+            StatusTextSafe("材质分解视图：法线 / 反照率 / 反射率 / 光泽 / 拓扑 · 再次点击按钮或按 B 返回");
+        else if (_scene != null)
+            StatusTextSafe($"已加载 {_scene.Parts.Count} 个部件 · {_scene.TotalTriangles:N0} 三角面 · {_scene.TotalVertices:N0} 顶点 · {_scene.TextureCount} 张贴图");
+    }
+
     private async void OnScreenshotClicked(object? sender, RoutedEventArgs e)
     {
         if (_scene == null)
@@ -710,13 +741,14 @@ public partial class MainWindow : Window
             "一次拖入 AM（手臂）、BD（身体）、HD（头部）、LG（腿部）等多个 .partsbnd.dcx，程序会按同一套角色坐标自动拼合渲染；也可以用「添加部件」分批加入。\n\n" +
             "【界面说明】\n" +
             "· 视口左上角实时显示部件、顶点、三角形与贴图数量\n" +
+            "· 视口右上角的圆角按钮（三条斜线图标）用于切换「材质分解视图」：把模型沿斜线分成 5 个条带，依次以 法线 / 反照率 / 反射率 / 光泽 / 拓扑（线框）渲染，便于和游戏原版一样对比各张贴图的作用\n" +
             "· 右侧「贴图」页列出全部贴图及用途，点击任意贴图可打开查看器：大图缩放平移，R / G / B / A 分通道查看，并显示通道用途、像素统计与引用材质\n" +
             "· 右侧「部件」页可单独隐藏或显示某个部件\n" +
             "· 查看器快捷键：1–5 切换通道，← → 切换贴图，Esc 返回\n" +
             "· 视口使用 OpenGL GPU 加速渲染；若显卡驱动不可用会自动回退到 CPU 软件渲染，并在状态栏右侧标明\n\n" +
             "【快捷键】\n" +
             "· 左键旋转，右键 / Shift+左键平移，滚轮缩放，双击重置视角\n" +
-            "· Ctrl+O 打开文件，R 重置视角，W 线框，G 网格，T 贴图\n" +
+            "· Ctrl+O 打开文件，R 重置视角，W 线框，G 网格，T 贴图，B 材质分解视图\n" +
             "· Dark Souls 3 的 .dcx 使用 Oodle(KRAK) 压缩，程序目录需带 oo2core_9_win64.dll（已随程序附带）",
             "开始使用");
     }
@@ -795,6 +827,13 @@ public partial class MainWindow : Window
             case Key.T:
                 _texToggle.IsChecked = !(_texToggle.IsChecked == true);
                 e.Handled = true;
+                break;
+            case Key.B:
+                if (_scene != null)
+                {
+                    _breakdownButton.IsChecked = !(_breakdownButton.IsChecked == true);
+                    e.Handled = true;
+                }
                 break;
         }
     }

@@ -10,6 +10,8 @@ public sealed class RenderSettings
     public bool UseTextures = true;
     public bool Wireframe = false;
     public float Exposure = 1.55f;
+    /// <summary>材质分解视图：沿斜线分条带显示 法线 / 反照率 / 反射率 / 光泽 / 拓扑。</summary>
+    public bool Breakdown = false;
 }
 
 public sealed class RenderOutput
@@ -77,6 +79,7 @@ public sealed class SceneRenderer
         public Vector3 SkyAmb, GroundAmb;
         public float Exposure;
         public bool UseTextures;
+        public bool Breakdown;
     }
 
     // 预计算 sRGB -> 线性 查找表
@@ -193,14 +196,22 @@ public sealed class SceneRenderer
             },
             _ => { });
 
-        // 3) 网格地面与原点坐标轴
-        if (settings.ShowGrid)
-            DrawGrid(bgra, camera, camPos, camRight, camUp, camForward, tanHalf, aspect, width, height, settings);
-        else if (settings.ShowOriginGizmo)
-            DrawOriginGizmo(bgra, camPos, camRight, camUp, camForward, tanHalf, aspect, width, height);
+        // 3) 网格地面与原点坐标轴（分解视图下不显示，保持条带画面干净）
+        if (!settings.Breakdown)
+        {
+            if (settings.ShowGrid)
+                DrawGrid(bgra, camera, camPos, camRight, camUp, camForward, tanHalf, aspect, width, height, settings);
+            else if (settings.ShowOriginGizmo)
+                DrawOriginGizmo(bgra, camPos, camRight, camUp, camForward, tanHalf, aspect, width, height);
+        }
 
         // 4) 线框边线（深度填充后绘制，实现消隐）
-        if (settings.Wireframe)
+        if (settings.Breakdown)
+        {
+            foreach (var e in _edges)
+                DrawScreenLine(bgra, _gDepth, width, height, e.A, e.B, 150, 235, 175, 0.85f, 1.0f, 0.006f, true, topoOnly: true);
+        }
+        else if (settings.Wireframe)
         {
             foreach (var e in _edges)
                 DrawScreenLine(bgra, _gDepth, width, height, e.A, e.B, 150, 235, 175, 0.92f, 1.0f, 0.006f, true);
@@ -233,6 +244,7 @@ public sealed class SceneRenderer
             GroundAmb = new Vector3(0.080f, 0.075f, 0.070f),
             Exposure = settings.Exposure,
             UseTextures = settings.UseTextures,
+            Breakdown = settings.Breakdown,
         };
     }
 
@@ -381,7 +393,7 @@ public sealed class SceneRenderer
         int triIndex = _triCount;
         _tris[_triCount++] = tri;
 
-        if (settings.Wireframe)
+        if (settings.Wireframe || settings.Breakdown)
         {
             _edges.Add(new Edge { A = a, B = b });
             _edges.Add(new Edge { A = b, B = c });
@@ -498,7 +510,7 @@ public sealed class SceneRenderer
         byte[] tileColor = buf.Color;
         float[] tileDepth = buf.Depth;
         var mat = tri.Mat;
-        bool wire = settings.Wireframe;
+        bool wire = settings.Wireframe && !ctx.Breakdown;
 
         for (int py = py0; py <= py1; py++)
         {
@@ -542,8 +554,16 @@ public sealed class SceneRenderer
                 Vector4 T = c0 * a.T + c1 * b.T + c2 * c.T;
                 Vector2 uv = c0 * a.UV + c1 * b.UV + c2 * c.UV;
 
-                if (!ShadePixel(ctx, tri, mat, P, N, T, uv, out byte ob, out byte og, out byte or))
+                byte ob, og, or;
+                if (ctx.Breakdown)
+                {
+                    if (!ShadeBreakdownPixel(ctx, tri, mat, N, T, uv, px, py, _width, _height, out ob, out og, out or))
+                        continue;
+                }
+                else if (!ShadePixel(ctx, tri, mat, P, N, T, uv, out ob, out og, out or))
+                {
                     continue;
+                }
 
                 tileDepth[di] = z;
                 int o = di * 4;
@@ -553,6 +573,92 @@ public sealed class SceneRenderer
                 tileColor[o + 3] = 255;
             }
         }
+    }
+
+    /// <summary>
+    /// 材质分解视图的单像素着色：按像素位置决定所属条带（法线 / 反照率 / 反射率 / 光泽 / 拓扑），
+    /// 直接输出无光照的通道色值（与 GPU 着色器保持一致）。
+    /// </summary>
+    private static bool ShadeBreakdownPixel(in ShadeContext ctx, in ProjectedTri tri, MaterialData mat,
+        Vector3 normalIn, Vector4 tangentIn, Vector2 uv, int px, int py, int width, int height,
+        out byte ob, out byte og, out byte or)
+    {
+        ob = og = or = 0;
+        float u = (px + 0.5f) / width;
+        float v = (py + 0.5f) / height;
+        int band = BreakdownLayout.BandAt(u, v);
+
+        Vector3 N = normalIn;
+        float nlen = N.Length();
+        if (nlen < 1e-8f) return false;
+        N /= nlen;
+        if (tri.FlipNormal) N = -N;
+        _ = tangentIn;
+
+        // 反照率（先采样，保证与正常视图一样按 alpha 镂空）
+        Vector3 albedo;
+        if (ctx.UseTextures && mat.Albedo != null)
+        {
+            mat.Albedo.Sample(tri.Lod0, uv.X, uv.Y, out float ar, out float ag, out float ab, out float aa);
+            if (aa < 0.04f) return false;
+            albedo = new Vector3(SrgbToLinear(ar), SrgbToLinear(ag), SrgbToLinear(ab));
+        }
+        else
+        {
+            albedo = mat.BaseColor;
+        }
+
+        if (band == 0)
+        {
+            if (ctx.UseTextures && mat.Normal != null)
+            {
+                mat.Normal.Sample(tri.Lod2, uv.X, uv.Y, out float nr, out float ng, out float nb, out _);
+                ob = (byte)(Math.Clamp(nb, 0f, 1f) * 255f + 0.5f);
+                og = (byte)(Math.Clamp(ng, 0f, 1f) * 255f + 0.5f);
+                or = (byte)(Math.Clamp(nr, 0f, 1f) * 255f + 0.5f);
+            }
+            else
+            {
+                Vector3 nc = N * 0.5f + new Vector3(0.5f);
+                ob = (byte)(Math.Clamp(nc.Z, 0f, 1f) * 255f + 0.5f);
+                og = (byte)(Math.Clamp(nc.Y, 0f, 1f) * 255f + 0.5f);
+                or = (byte)(Math.Clamp(nc.X, 0f, 1f) * 255f + 0.5f);
+            }
+            return true;
+        }
+
+        if (band == 1)
+        {
+            ob = ToSrgbByte(albedo.Z);
+            og = ToSrgbByte(albedo.Y);
+            or = ToSrgbByte(albedo.X);
+            return true;
+        }
+
+        if (band == 2)
+        {
+            float metallic = mat.MetallicFactor;
+            if (ctx.UseTextures && mat.Metallic != null && mat.MetallicFactor > 0.5f)
+            {
+                mat.Metallic.Sample(tri.Lod1, uv.X, uv.Y, out float mr, out _, out _, out _);
+                metallic *= mr;
+            }
+            byte m = (byte)(Math.Clamp(metallic, 0f, 1f) * 255f + 0.5f);
+            ob = og = or = m;
+            return true;
+        }
+
+        if (band == 3)
+        {
+            float gloss = 1f - Math.Clamp(mat.Roughness, 0.06f, 1f);
+            byte g = (byte)(Math.Clamp(gloss, 0f, 1f) * 255f + 0.5f);
+            ob = og = or = g;
+            return true;
+        }
+
+        // 拓扑条带：深色底，边线由随后绘制的亮色线框叠加（与线框模式一致）
+        ob = 32; og = 28; or = 24;
+        return true;
     }
 
     private static bool ShadePixel(in ShadeContext ctx, in ProjectedTri tri, MaterialData mat,
@@ -812,7 +918,7 @@ public sealed class SceneRenderer
     }
 
     private static void DrawScreenLine(byte[] bgra, float[] depthBuf, int W, int H, in ScreenVert a, in ScreenVert b,
-        byte r, byte g, byte bl, float alpha, float width, float depthBias, bool depthTest)
+        byte r, byte g, byte bl, float alpha, float width, float depthBias, bool depthTest, bool topoOnly = false)
     {
         float dx = b.X - a.X, dy = b.Y - a.Y;
         float len = MathF.Sqrt(dx * dx + dy * dy);
@@ -839,6 +945,7 @@ public sealed class SceneRenderer
                 int px = (int)MathF.Round(x + nx * k - 0.5f);
                 int py = (int)MathF.Round(y + ny * k - 0.5f);
                 if (px < 0 || py < 0 || px >= W || py >= H) continue;
+                if (topoOnly && BreakdownLayout.BandAt((px + 0.5f) / W, (py + 0.5f) / H) != BreakdownLayout.BandCount - 1) continue;
                 int di = py * W + px;
                 if (depthTest && z - depthBias > depthBuf[di]) continue;
                 int ci = di * 4;

@@ -119,13 +119,14 @@ public sealed class GlRenderer : IDisposable
                      "uSkyAmb", "uGroundAmb", "uBaseColor", "uMetallicFactor", "uRoughness", "uCrystal",
                      "uUseTextures", "uHasAlbedo", "uHasNormal", "uHasMetal", "uHasTangent",
                      "uAlbedoTex", "uNormalTex", "uMetalTex", "uForceMode", "uDepthBias",
+                     "uBreakdown", "uViewport", "uSlant",
                  })
             _uScene[n] = GL.GetUniformLocation(_sceneProg, n);
 
         foreach (string n in new[] { "uViewProj", "uCamPos", "uTarget", "uExtent" })
             _uGrid[n] = GL.GetUniformLocation(_gridProg, n);
 
-        foreach (string n in new[] { "uSceneTex", "uExposure", "uRes" })
+        foreach (string n in new[] { "uSceneTex", "uExposure", "uRes", "uBreakdown" })
             _uTonemap[n] = GL.GetUniformLocation(_tonemapProg, n);
 
         _uLine["uViewProj"] = GL.GetUniformLocation(_lineProg, "uViewProj");
@@ -354,8 +355,13 @@ public sealed class GlRenderer : IDisposable
         GL.Uniform1(_uScene["uMetalTex"], 2);
         GL.Uniform1(_uScene["uDepthBias"], 0f);
         GL.Uniform1(_uScene["uForceMode"], 0);
+        bool breakdown = settings.Breakdown;
+        GL.Uniform1(_uScene["uBreakdown"], breakdown ? 1 : 0);
+        GL.Uniform2(_uScene["uViewport"], (float)width, (float)height);
+        GL.Uniform1(_uScene["uSlant"], BreakdownLayout.Slant);
 
-        bool wire = settings.Wireframe;
+        // 分解视图下忽略线框填充模式（拓扑通道自带线框）
+        bool wire = settings.Wireframe && !breakdown;
         bool cullState = true;
 
         for (int pi = 0; pi < scene.Parts.Count; pi++)
@@ -391,7 +397,7 @@ public sealed class GlRenderer : IDisposable
         GL.BindVertexArray(0);
 
         // ---------- 地面网格 ----------
-        if (settings.ShowGrid)
+        if (settings.ShowGrid && !breakdown)
         {
             GL.UseProgram(_gridProg);
             GL.UniformMatrix4(_uGrid["uViewProj"], 1, false, vpData);
@@ -412,7 +418,7 @@ public sealed class GlRenderer : IDisposable
         }
 
         // ---------- 原点小坐标轴 ----------
-        if (settings.ShowOriginGizmo)
+        if (settings.ShowOriginGizmo && !breakdown)
         {
             GL.UseProgram(_lineProg);
             GL.UniformMatrix4(_uLine["uViewProj"], 1, false, vpData);
@@ -425,7 +431,8 @@ public sealed class GlRenderer : IDisposable
         }
 
         // ---------- 线框边线 ----------
-        if (wire)
+        // 分解视图下也会绘制：片元着色器只在「拓扑」条带内保留线条
+        if (wire || breakdown)
         {
             GL.UseProgram(_sceneProg);
             GL.Uniform1(_uScene["uForceMode"], 2);
@@ -480,6 +487,7 @@ public sealed class GlRenderer : IDisposable
         GL.Uniform1(_uTonemap["uSceneTex"], 0);
         GL.Uniform1(_uTonemap["uExposure"], settings.Exposure);
         GL.Uniform2(_uTonemap["uRes"], (float)width, (float)height);
+        GL.Uniform1(_uTonemap["uBreakdown"], breakdown ? 1 : 0);
         GL.BindVertexArray(_emptyVao);
         GL.DrawArrays(PrimitiveType.Triangles, 0, 3);
         GL.BindVertexArray(0);
@@ -918,7 +926,17 @@ uniform int uCrystal;
 uniform int uUseTextures;
 uniform int uHasAlbedo, uHasNormal, uHasMetal, uHasTangent;
 uniform int uForceMode;
+uniform int uBreakdown;
+uniform vec2 uViewport;
+uniform float uSlant;
 uniform sampler2D uAlbedoTex, uNormalTex, uMetalTex;
+
+int breakdownBand() {
+    vec2 sc = gl_FragCoord.xy / uViewport;
+    float v = 1.0 - sc.y;
+    float t = sc.x - (v - 0.5) * uSlant;
+    return clamp(int(floor(t * 5.0)), 0, 4);
+}
 
 void addLight(vec3 N, vec3 V, float ndv, vec3 f0, vec3 diffuseAlbedo, vec3 L, vec3 lightCol, inout vec3 color) {
     float ndl = dot(N, L);
@@ -973,6 +991,12 @@ void main() {
         return;
     }
     if (uForceMode == 2) {
+        if (uBreakdown == 1) {
+            // breakdown view: wire lines are only shown inside the topology band
+            if (breakdownBand() != 4) discard;
+            outColor = vec4(pow(vec3(0.588, 0.922, 0.686), vec3(2.2)), 0.85);
+            return;
+        }
         // pre-compensated for exposure/tonemap so wire edges land near sRGB(150,235,175)
         outColor = vec4(0.24, 1.10, 0.40, 0.52);
         return;
@@ -984,21 +1008,25 @@ void main() {
     N /= nlen;
     if (!gl_FrontFacing) N = -N;
 
-    if (uUseTextures == 1 && uHasNormal == 1 && uHasTangent == 1) {
-        vec3 t = vTangent.xyz;
-        t -= N * dot(N, t);
-        if (dot(t, t) > 1e-8) {
-            t = normalize(t);
-            float handed = vTangent.w < 0.0 ? -1.0 : 1.0;
-            vec3 b = cross(N, t) * handed;
-            vec3 nt = texture(uNormalTex, vUV).xyz;
-            float nx = nt.x * 2.0 - 1.0;
-            float ny = nt.y * 2.0 - 1.0;
-            float nz2 = 1.0 - nx * nx - ny * ny;
-            float nz = nz2 > 0.0 ? sqrt(nz2) : 0.0;
-            vec3 nv = t * nx + b * ny + N * nz;
-            float l = length(nv);
-            if (l > 1e-6) N = nv / l;
+    vec3 normalRaw = N * 0.5 + 0.5;
+    if (uUseTextures == 1 && uHasNormal == 1) {
+        vec3 nt = texture(uNormalTex, vUV).xyz;
+        normalRaw = nt;
+        if (uHasTangent == 1) {
+            vec3 t = vTangent.xyz;
+            t -= N * dot(N, t);
+            if (dot(t, t) > 1e-8) {
+                t = normalize(t);
+                float handed = vTangent.w < 0.0 ? -1.0 : 1.0;
+                vec3 b = cross(N, t) * handed;
+                float nx = nt.x * 2.0 - 1.0;
+                float ny = nt.y * 2.0 - 1.0;
+                float nz2 = 1.0 - nx * nx - ny * ny;
+                float nz = nz2 > 0.0 ? sqrt(nz2) : 0.0;
+                vec3 nv = t * nx + b * ny + N * nz;
+                float l = length(nv);
+                if (l > 1e-6) N = nv / l;
+            }
         }
     }
 
@@ -1016,8 +1044,22 @@ void main() {
         metallic *= texture(uMetalTex, vUV).r;
     }
     metallic = clamp(metallic, 0.0, 1.0);
-    if (metallic > 0.5) albedo = min(albedo * 1.18 + vec3(0.015), vec3(1.0));
     float rough = clamp(uRoughness, 0.06, 1.0);
+
+    if (uBreakdown == 1) {
+        // material breakdown: unlit channel swatches, pre-encoded for the tonemap bypass
+        int band = breakdownBand();
+        vec3 c;
+        if (band == 0) c = normalRaw;
+        else if (band == 1) c = pow(max(albedo, vec3(0.0)), vec3(1.0 / 2.2));
+        else if (band == 2) c = vec3(metallic);
+        else if (band == 3) c = vec3(1.0 - rough);
+        else c = vec3(24.0 / 255.0, 28.0 / 255.0, 32.0 / 255.0);
+        outColor = vec4(pow(clamp(c, 0.0, 1.0), vec3(2.2)), 1.0);
+        return;
+    }
+
+    if (metallic > 0.5) albedo = min(albedo * 1.18 + vec3(0.015), vec3(1.0));
 
     vec3 V = uCamPos - vWorldPos;
     float vlen = length(V);
@@ -1117,6 +1159,7 @@ out vec4 outColor;
 uniform sampler2D uSceneTex;
 uniform float uExposure;
 uniform vec2 uRes;
+uniform int uBreakdown;
 
 float acesChannel(float v) {
     if (v < 0.0) v = 0.0;
@@ -1127,9 +1170,15 @@ void main() {
     vec4 s = texture(uSceneTex, vUV);
     float a = clamp(s.a, 0.0, 1.0);
     vec3 lin = s.rgb / max(a, 1e-4);
-    lin = max(lin, vec3(0.0)) * uExposure;
-    vec3 tm = vec3(acesChannel(lin.r), acesChannel(lin.g), acesChannel(lin.b));
-    vec3 disp = pow(tm, vec3(1.0 / 2.2));
+    vec3 disp;
+    if (uBreakdown == 1) {
+        // breakdown channels bypass exposure / ACES and are displayed as authored sRGB
+        disp = pow(clamp(lin, 0.0, 1.0), vec3(1.0 / 2.2));
+    } else {
+        lin = max(lin, vec3(0.0)) * uExposure;
+        vec3 tm = vec3(acesChannel(lin.r), acesChannel(lin.g), acesChannel(lin.b));
+        disp = pow(tm, vec3(1.0 / 2.2));
+    }
 
     // vertical background gradient (brighter on top): sRGB (59,62,67) -> (37,39,42)
     float t = clamp(1.0 - vUV.y, 0.0, 1.0);
