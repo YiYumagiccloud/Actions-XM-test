@@ -29,6 +29,32 @@
     <SolidColorBrush x:Key="AccentSoftBorderBrush" Color="#2A6B4E"/>
     <SolidColorBrush x:Key="AccentTextBrush" Color="#C4F3DA"/>
     <SolidColorBrush x:Key="WarningBrush" Color="#E4B45E"/>
+
+    <!-- 顶栏滑块用的细轨道按钮与圆点（ControlTheme，供 Slider.toolbar 模板引用） -->
+    <ControlTheme x:Key="ToolbarTrackButton" TargetType="RepeatButton">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Height="4" CornerRadius="2" VerticalAlignment="Center"
+                  Background="{TemplateBinding Background}"/>
+        </ControlTemplate>
+      </Setter>
+    </ControlTheme>
+    <ControlTheme x:Key="ToolbarSliderThumb" TargetType="Thumb">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Width="16" Height="18" Background="Transparent">
+            <Border Width="12" Height="12" CornerRadius="6"
+                    HorizontalAlignment="Center" VerticalAlignment="Center"
+                    Background="{TemplateBinding Background}"
+                    BorderBrush="#0E1014" BorderThickness="1.5"/>
+          </Border>
+        </ControlTemplate>
+      </Setter>
+    </ControlTheme>
   </Application.Resources>
 
   <Application.Styles>
@@ -196,6 +222,91 @@
     <Style Selector="Button.viewerTool.active:pointerover /template/ ContentPresenter">
       <Setter Property="Background" Value="#E6204434"/>
       <Setter Property="BorderBrush" Value="#4DC48F"/>
+    </Style>
+
+    <!-- 顶栏光照滑块：细轨道 + 小圆点，Foreground 同时控制已填充轨道与圆点颜色 -->
+    <Style Selector="Slider.toolbar">
+      <Setter Property="Background" Value="#3A424D"/>
+      <Setter Property="Foreground" Value="#2BD17E"/>
+      <Setter Property="MinWidth" Value="64"/>
+      <Setter Property="Height" Value="22"/>
+      <Setter Property="MinHeight" Value="0"/>
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="Margin" Value="0"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Grid Background="Transparent">
+            <Track x:Name="PART_Track"
+                   VerticalAlignment="Center"
+                   Minimum="{TemplateBinding Minimum}"
+                   Maximum="{TemplateBinding Maximum}"
+                   Value="{TemplateBinding Value, Mode=TwoWay}"
+                   IsDirectionReversed="{TemplateBinding IsDirectionReversed}"
+                   Orientation="Horizontal">
+              <Track.DecreaseButton>
+                <RepeatButton Name="PART_DecreaseButton" Theme="{StaticResource ToolbarTrackButton}"/>
+              </Track.DecreaseButton>
+              <Track.IncreaseButton>
+                <RepeatButton Name="PART_IncreaseButton" Theme="{StaticResource ToolbarTrackButton}"
+                              Background="{TemplateBinding Background}"/>
+              </Track.IncreaseButton>
+              <Thumb Name="thumb" Width="16" Height="18" Margin="0" Padding="0" BorderThickness="0"
+                     Theme="{StaticResource ToolbarSliderThumb}"/>
+            </Track>
+          </Grid>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <!-- 已填充轨道与圆点颜色（默认色；色温滑块由代码按状态覆盖） -->
+    <Style Selector="Slider.toolbar /template/ RepeatButton#PART_DecreaseButton">
+      <Setter Property="Background" Value="#2BD17E"/>
+    </Style>
+    <Style Selector="Slider.toolbar /template/ Thumb#thumb">
+      <Setter Property="Background" Value="#2BD17E"/>
+    </Style>
+    <!-- 悬停 / 按下时保持未填充轨道颜色稳定（不跟随 Fluent 默认的变亮反馈） -->
+    <Style Selector="Slider.toolbar:pointerover /template/ RepeatButton#PART_IncreaseButton">
+      <Setter Property="Background" Value="#3A424D"/>
+    </Style>
+    <Style Selector="Slider.toolbar:pressed /template/ RepeatButton#PART_IncreaseButton">
+      <Setter Property="Background" Value="#3A424D"/>
+    </Style>
+    <!-- 顶栏紧凑开关（拖入模式） -->
+    <Style Selector="ToggleSwitch.compact">
+      <Setter Property="MinWidth" Value="0"/>
+      <Setter Property="MinHeight" Value="0"/>
+      <Setter Property="FontSize" Value="11.5"/>
+      <Setter Property="Foreground" Value="#C3CDD8"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+
+    <!-- 列表行内操作按钮（删除部件） -->
+    <Style Selector="Button.rowAction">
+      <Setter Property="Width" Value="24"/>
+      <Setter Property="Height" Value="24"/>
+      <Setter Property="MinHeight" Value="0"/>
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="CornerRadius" Value="12"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Foreground" Value="#8B97A6"/>
+      <Setter Property="FontSize" Value="11"/>
+      <Setter Property="FontWeight" Value="Normal"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+    <Style Selector="Button.rowAction:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#3A2226"/>
+      <Setter Property="BorderBrush" Value="#7C3B43"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Foreground" Value="#FF8D96"/>
+    </Style>
+    <Style Selector="Button.rowAction:pressed /template/ ContentPresenter">
+      <Setter Property="Background" Value="#47282D"/>
+      <Setter Property="BorderBrush" Value="#8E444D"/>
+      <Setter Property="Foreground" Value="#FFB3B9"/>
     </Style>
 
     <!-- 列表行 -->

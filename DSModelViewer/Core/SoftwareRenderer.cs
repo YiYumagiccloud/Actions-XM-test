@@ -10,6 +10,10 @@ public sealed class RenderSettings
     public bool UseTextures = true;
     public bool Wireframe = false;
     public float Exposure = 1.55f;
+    /// <summary>整体光照强度倍率（<see cref="Lighting.MinIntensity"/>..<see cref="Lighting.MaxIntensity"/>），1 为默认。</summary>
+    public float LightIntensity = Lighting.DefaultIntensity;
+    /// <summary>光照色温：-1 冷蓝、0 中性、+1 暖黄（见 <see cref="Lighting.WarmthTint"/>）。</summary>
+    public float LightWarmth = Lighting.DefaultWarmth;
     /// <summary>材质分解视图：沿斜线分条带显示 法线 / 反照率 / 反射率 / 光泽 / 拓扑 / 原始渲染。</summary>
     public bool Breakdown = false;
     /// <summary>分解视图下的全屏通道：-1 为斜切分条带；0..4 为 法线 / 反照率 / 反射率 / 光泽 / 拓扑。</summary>
@@ -79,6 +83,8 @@ public sealed class SceneRenderer
         public Vector3 KeyCol, FillCol, RimCol;
         public Vector3 EnvKey, EnvFill, EnvRim;
         public Vector3 SkyAmb, GroundAmb;
+        /// <summary>光照乘子（色温 × 强度），同时作用于三盏灯、环境漫反射与棚拍环境反射。</summary>
+        public Vector3 LightMul;
         public float Exposure;
         public bool UseTextures;
         public bool Breakdown;
@@ -238,20 +244,22 @@ public sealed class SceneRenderer
         Vector3 key = Vector3.Normalize(-0.46f * right + 0.62f * up + 0.64f * toCam);
         Vector3 fill = Vector3.Normalize(0.72f * right + 0.10f * up + 0.64f * toCam);
         Vector3 rim = Vector3.Normalize(0.25f * right + 0.42f * up - 0.88f * toCam);
+        Vector3 mul = Lighting.Multiplier(settings);
         return new ShadeContext
         {
             CamPos = camPos,
             KeyDir = key,
             FillDir = fill,
             RimDir = rim,
-            KeyCol = new Vector3(4.75f, 4.50f, 4.15f),
-            FillCol = new Vector3(1.30f, 1.50f, 1.85f),
-            RimCol = new Vector3(2.60f, 3.00f, 3.55f),
+            KeyCol = new Vector3(4.75f, 4.50f, 4.15f) * mul,
+            FillCol = new Vector3(1.30f, 1.50f, 1.85f) * mul,
+            RimCol = new Vector3(2.60f, 3.00f, 3.55f) * mul,
             EnvKey = key,
             EnvFill = fill,
             EnvRim = rim,
-            SkyAmb = new Vector3(0.25f, 0.28f, 0.34f),
-            GroundAmb = new Vector3(0.080f, 0.075f, 0.070f),
+            SkyAmb = new Vector3(0.25f, 0.28f, 0.34f) * mul,
+            GroundAmb = new Vector3(0.080f, 0.075f, 0.070f) * mul,
+            LightMul = mul,
             Exposure = settings.Exposure,
             UseTextures = settings.UseTextures,
             Breakdown = settings.Breakdown,
@@ -770,7 +778,7 @@ public sealed class SceneRenderer
 
         // 环境镜面反射（程序化棚拍环境）
         Vector3 R = Vector3.Reflect(-V, N);
-        Vector3 env = StudioEnv(R, rough, ctx);
+        Vector3 env = StudioEnv(R, rough, ctx) * ctx.LightMul;
         Vector3 fEnv = f0 + (Vector3.Max(new Vector3(1f - rough), f0) - f0) * MathF.Pow(1f - ndv, 5f);
         color += env * fEnv * (1.05f + 0.55f * (1f - rough));
 

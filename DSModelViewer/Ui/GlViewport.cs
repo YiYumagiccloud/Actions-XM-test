@@ -134,12 +134,18 @@ public sealed class GlViewport : OpenGlControlBase
             SceneData? scene = Scene;
             OrbitCamera? cam = Camera;
             RenderSettings? st = Settings;
-            if (scene == null || cam == null || st == null) return;
 
             double scaling = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1.0;
             int w = (int)Math.Round(Bounds.Width * scaling);
             int h = (int)Math.Round(Bounds.Height * scaling);
             if (w < 8 || h < 8) return;
+
+            if (scene == null || cam == null || st == null)
+            {
+                // 场景被清空（例如删除了全部部件）时擦掉上一帧，避免旧模型残留在空状态面板后面
+                _renderer.ClearView(fb, w, h);
+                return;
+            }
 
             var sw = Stopwatch.StartNew();
             _renderer.Render(scene, cam, w, h, st, fb);

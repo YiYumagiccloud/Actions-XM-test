@@ -12,6 +12,7 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Platform.Storage;
+using Avalonia.VisualTree;
 using DSModelViewer.Core;
 
 namespace DSModelViewer.Ui;
@@ -23,6 +24,9 @@ public partial class MainWindow : Window
     private ToggleButton _wireToggle = null!, _gridToggle = null!, _texToggle = null!;
     private Button _breakdownButton = null!;
     private BreakdownOverlay _breakdownOverlay = null!;
+    private Slider _lightIntensitySlider = null!, _lightWarmthSlider = null!;
+    private TextBlock _lightIntensityText = null!, _lightWarmthText = null!;
+    private ToggleSwitch _appendDropSwitch = null!;
     private ToggleButton _tabTextures = null!, _tabParts = null!;
     private DockPanel _texturePage = null!, _partsPage = null!;
     private StackPanel _textureList = null!, _partsPanel = null!, _warningList = null!;
@@ -44,8 +48,12 @@ public partial class MainWindow : Window
     private bool _ready;
     private bool _breakdownActive;
     private int _breakdownFocus = -1;
+    /// <summary>拖入模式：false（默认）拖入即重新加载；true 拖入的文件追加到当前场景。</summary>
+    private bool _appendOnDrop;
 
-    private const string DefaultStatus = "就绪 · 拖动文件到窗口可追加部件 · 按 B 切换材质分解视图";
+    private string DefaultStatus => _appendOnDrop
+        ? "就绪 · 拖动文件到窗口会追加到当前部件 · 关闭右上角开关可改为替换"
+        : "就绪 · 拖动文件到窗口会重新载入 · 打开右上角开关可改为追加";
 
     private static readonly IBrush PrimaryTextBrush = new SolidColorBrush(Color.Parse("#E8ECF1"));
     private static readonly IBrush SecondaryTextBrush = new SolidColorBrush(Color.Parse("#9AA6B4"));
@@ -59,6 +67,9 @@ public partial class MainWindow : Window
     private static readonly IBrush ThumbBorder = new SolidColorBrush(Color.Parse("#2B313A"));
     private static readonly IBrush GpuTextBrush = new SolidColorBrush(Color.Parse("#6FCB9A"));
     private static readonly IBrush CpuTextBrush = new SolidColorBrush(Color.Parse("#8A95A3"));
+    private static readonly IBrush WarmLightBrush = new SolidColorBrush(Color.Parse("#FFB25C"));
+    private static readonly IBrush CoolLightBrush = new SolidColorBrush(Color.Parse("#6FB8FF"));
+    private static readonly IBrush NeutralLightBrush = new SolidColorBrush(Color.Parse("#C3CDD8"));
 
     public MainWindow()
     {
@@ -94,6 +105,14 @@ public partial class MainWindow : Window
         _breakdownButton = C<Button>("BreakdownButton");
         _breakdownOverlay = C<BreakdownOverlay>("BreakdownOverlay");
         _breakdownButton.IsEnabled = false;
+        _lightIntensitySlider = C<Slider>("LightIntensitySlider");
+        _lightWarmthSlider = C<Slider>("LightWarmthSlider");
+        // 双击滑块恢复默认：用 tunnel 事件在第二次按下时拦截，避免先被滑到点击位置
+        _lightIntensitySlider.AddHandler(PointerPressedEvent, OnLightSliderDoubleClicked, RoutingStrategies.Tunnel);
+        _lightWarmthSlider.AddHandler(PointerPressedEvent, OnLightSliderDoubleClicked, RoutingStrategies.Tunnel);
+        _lightIntensityText = C<TextBlock>("LightIntensityText");
+        _lightWarmthText = C<TextBlock>("LightWarmthText");
+        _appendDropSwitch = C<ToggleSwitch>("AppendDropSwitch");
         _tabTextures = C<ToggleButton>("TabTextures");
         _tabParts = C<ToggleButton>("TabParts");
         _texturePage = C<DockPanel>("TexturePage");
@@ -135,6 +154,7 @@ public partial class MainWindow : Window
 
     private async void OnWindowOpened(object? sender, EventArgs e)
     {
+        ApplyLightWarmthTint((float)(_lightWarmthSlider.Value / 100.0));
         if (_startupFiles.Count > 0)
             await LoadPathsAsync(_startupFiles.ToList(), add: false);
     }
@@ -194,7 +214,7 @@ public partial class MainWindow : Window
             .Cast<string>()
             .ToList();
         if (paths.Count > 0)
-            _ = LoadPathsAsync(paths, add: false);
+            _ = LoadPathsAsync(paths, add: _appendOnDrop);
         else
             StatusTextSafe("没有识别到拖入的文件");
     }
@@ -287,13 +307,11 @@ public partial class MainWindow : Window
 
     private void RefreshSceneUi(long loadMs)
     {
-        if (_scene == null) return;
         RefreshHud();
         RefreshTextureList();
         RefreshPartsList();
         RefreshWarnings();
-
-        _statusText.Text = DefaultStatus;
+        if (_scene != null) _statusText.Text = DefaultStatus;
     }
 
     private void RefreshHud()
@@ -561,10 +579,22 @@ public partial class MainWindow : Window
             textStack.Children.Add(nameBlock);
             textStack.Children.Add(subBlock);
 
-            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
             grid.Children.Add(check);
             Grid.SetColumn(textStack, 1);
             grid.Children.Add(textStack);
+
+            var removeButton = new Button
+            {
+                Classes = { "rowAction" },
+                Content = "✕",
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(6, 0, 0, 0),
+            };
+            ToolTip.SetTip(removeButton, $"从场景中移除部件「{part.DisplayName}」");
+            removeButton.Click += (_, _) => RemovePart(partRef);
+            Grid.SetColumn(removeButton, 2);
+            grid.Children.Add(removeButton);
 
             var row = new Border
             {
@@ -585,6 +615,59 @@ public partial class MainWindow : Window
             _statusText.Text = visible
                 ? $"{part.DisplayName} 已显示 · 当前可见 {_scene.VisiblePartCount}/{_scene.Parts.Count} 个部件"
                 : $"{part.DisplayName} 已隐藏 · 当前可见 {_scene.VisiblePartCount}/{_scene.Parts.Count} 个部件";
+    }
+
+    /// <summary>收集一批部件引用到的全部贴图实例（用于删除部件后清理孤立的贴图条目）。</summary>
+    private static HashSet<TextureData> CollectMaterialTextures(IEnumerable<PartData> parts)
+    {
+        var set = new HashSet<TextureData>();
+        foreach (var p in parts)
+            foreach (var m in p.Meshes)
+            {
+                if (m.Material.Albedo != null) set.Add(m.Material.Albedo);
+                if (m.Material.Normal != null) set.Add(m.Material.Normal);
+                if (m.Material.Metallic != null) set.Add(m.Material.Metallic);
+            }
+        return set;
+    }
+
+    /// <summary>从当前场景中移除一个部件，并同步刷新贴图、HUD 与渲染。</summary>
+    private void RemovePart(PartData part)
+    {
+        if (_scene == null || _busy) return;
+        if (!_scene.Parts.Contains(part)) return;
+
+        var before = CollectMaterialTextures(_scene.Parts);
+        _scene.Parts.Remove(part);
+        var after = CollectMaterialTextures(_scene.Parts);
+        // 只移除"仅被这个部件引用"的贴图；TPF 里本来就没被引用的贴图保持原样
+        _scene.AllTextures.RemoveAll(t => before.Contains(t) && !after.Contains(t));
+
+        // 该部件带来的加载提示不再展示
+        var partWarnings = new HashSet<string>(part.Warnings);
+        _loadWarnings.RemoveAll(w => partWarnings.Contains(w));
+
+        if (_scene.Parts.Count == 0)
+        {
+            // 删空后回到初始空状态
+            _scene = null;
+            _view.SetScene(null);
+            _emptyPanel.IsVisible = true;
+            _viewHud.IsVisible = false;
+            _viewHint.IsVisible = false;
+            _breakdownActive = false;
+            _breakdownFocus = -1;
+            ApplyBreakdownState(updateStatus: false);
+            _loadWarnings.Clear();
+            SetToolbarEnabled(true);
+            RefreshSceneUi(0);
+            StatusTextSafe("就绪 · 把模型文件拖入窗口，或点击「打开文件」");
+            return;
+        }
+
+        _view.RequestRender(false);
+        RefreshSceneUi(0);
+        StatusTextSafe($"已移除部件「{part.DisplayName}」 · 剩余 {_scene.Parts.Count} 个部件");
     }
 
     private void RefreshWarnings()
@@ -668,6 +751,62 @@ public partial class MainWindow : Window
     {
         if (!_ready) return;
         _view.SetUseTextures(_texToggle.IsChecked == true);
+    }
+
+    // ================= 光照调节与拖入模式 =================
+
+    private void OnLightIntensityChanged(object? sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (!_ready) return;
+        float intensity = (float)(_lightIntensitySlider.Value / 100.0);
+        _view.SetLightIntensity(intensity);
+        _lightIntensityText.Text = $"{(int)Math.Round(intensity * 100)}%";
+    }
+
+    private void OnLightWarmthChanged(object? sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (!_ready) return;
+        float warmth = (float)(_lightWarmthSlider.Value / 100.0);
+        _view.SetLightWarmth(warmth);
+        _lightWarmthText.Text = DescribeWarmth(warmth);
+        ApplyLightWarmthTint(warmth);
+    }
+
+    /// <summary>让色温滑块自身的已填充轨道与圆点随色温变色（暖=橙，冷=蓝，中性=浅灰）。</summary>
+    private void ApplyLightWarmthTint(float warmth)
+    {
+        IBrush brush = warmth > 0.04f ? WarmLightBrush : warmth < -0.04f ? CoolLightBrush : NeutralLightBrush;
+        var track = _lightWarmthSlider.GetVisualDescendants().OfType<Track>().FirstOrDefault();
+        if (track == null) return;
+        if (track.DecreaseButton != null) track.DecreaseButton.Background = brush;
+        if (track.Thumb != null) track.Thumb.Background = brush;
+    }
+
+    private static string DescribeWarmth(float warmth)
+    {
+        int pct = (int)Math.Round(Math.Abs(warmth) * 100);
+        if (pct < 5) return "中性";
+        return warmth > 0 ? $"暖 {pct}%" : $"冷 {pct}%";
+    }
+
+    private void OnLightSliderDoubleClicked(object? sender, PointerPressedEventArgs e)
+    {
+        if (e.ClickCount != 2 || sender is not Slider slider) return;
+        if (!e.GetCurrentPoint(slider).Properties.IsLeftButtonPressed) return;
+        slider.Value = ReferenceEquals(slider, _lightIntensitySlider) ? 100 : 0;
+        e.Handled = true;
+    }
+
+    private void OnAppendDropChanged(object? sender, RoutedEventArgs e)
+    {
+        if (!_ready) return;
+        _appendOnDrop = _appendDropSwitch.IsChecked == true;
+        if (_scene != null && !_breakdownActive)
+            StatusTextSafe(DefaultStatus);
+        else if (_scene == null)
+            StatusTextSafe(_appendOnDrop
+                ? "就绪 · 拖入的文件会作为部件加入当前场景"
+                : "就绪 · 把模型文件拖入窗口，或点击「打开文件」");
     }
 
     /// <summary>
@@ -781,13 +920,15 @@ public partial class MainWindow : Window
             "· .zip：自动解压其中的模型文件，可直接把收到的模型压缩包拖进来\n" +
             "· 也可以把整个文件夹拖入窗口\n\n" +
             "【拼装整套装备】\n" +
-            "一次拖入 AM（手臂）、BD（身体）、HD（头部）、LG（腿部）等多个 .partsbnd.dcx，程序会按同一套角色坐标自动拼合渲染；也可以用「添加部件」分批加入。\n\n" +
+            "一次拖入 AM（手臂）、BD（身体）、HD（头部）、LG（腿部）等多个 .partsbnd.dcx，程序会按同一套角色坐标自动拼合渲染；\n" +
+            "默认拖入新文件会替换当前场景，也可以点「添加部件」分批加入；打开顶栏右侧的「拖入追加」开关后，直接拖入文件就会追加到当前部件，不再清掉已有部件。\n\n" +
             "【界面说明】\n" +
             "· 视口左上角实时显示部件、顶点、三角形与贴图数量\n" +
+            "· 顶栏中部的「亮度」「色温」滑块可调节整体光照：亮度缩放主光 / 补光 / 轮廓光与环境光（30%–200%，双击恢复 100%），色温偏冷或偏暖（双击恢复中性），觉得灯光太强或偏色时可直接拉低 / 校色\n" +
             "· 视口右上角的圆角按钮（三条斜线图标）用于切换「材质分解视图」：在原始视图点击它进入条带选择界面（模型沿斜线分成 法线 / 反照率 / 反射率 / 光泽 / 拓扑 / 原始渲染 六个条带），点击任意条带即可全屏查看该通道；在全屏通道里再点这个按钮（或按 B）回到条带选择界面；若在条带选择界面不作选择、再点一次按钮（或再按 B），则返回原始视图。全屏查看时按 Esc 也回到条带选择界面，在条带选择界面按 Esc 直接返回原始视图\n" +
             "· 右侧「贴图」页列出全部贴图及用途，点击任意贴图可打开查看器：大图缩放平移，R / G / B / A 分通道查看，并显示通道用途、像素统计与引用材质\n" +
             "· DS3 贴图通道：_a 的 RGB 是基础色、A 是镂空遮罩；_n 的 RG 是切线空间法线 X / Y，B 是光泽度 gloss（1 − 粗糙度），不是法线 Z；_m 只有 R 是金属度遮罩\n" +
-            "· 右侧「部件」页可单独隐藏或显示某个部件\n" +
+            "· 右侧「部件」页可单独隐藏或显示某个部件，点部件右侧的 ✕ 可把它从当前场景移除（拖入很多文件后可以随时删掉多余的部件）\n" +
             "· 查看器快捷键：1–5 切换通道，← → 切换贴图，Esc 返回\n" +
             "· 视口使用 OpenGL GPU 加速渲染；若显卡驱动不可用会自动回退到 CPU 软件渲染，并在状态栏右侧标明\n\n" +
             "【快捷键】\n" +

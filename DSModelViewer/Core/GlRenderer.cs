@@ -116,7 +116,7 @@ public sealed class GlRenderer : IDisposable
         foreach (string n in new[]
                  {
                      "uViewProj", "uCamPos", "uKeyDir", "uKeyCol", "uFillDir", "uFillCol", "uRimDir", "uRimCol",
-                     "uSkyAmb", "uGroundAmb", "uBaseColor", "uMetallicFactor", "uRoughness", "uCrystal",
+                     "uSkyAmb", "uGroundAmb", "uLightMul", "uBaseColor", "uMetallicFactor", "uRoughness", "uCrystal",
                      "uUseTextures", "uHasAlbedo", "uHasNormal", "uHasMetal", "uHasTangent",
                      "uAlbedoTex", "uNormalTex", "uMetalTex", "uForceMode", "uDepthBias",
                      "uBreakdown", "uFocus", "uViewport", "uSlant",
@@ -288,6 +288,24 @@ public sealed class GlRenderer : IDisposable
     //  主渲染入口
     // =====================================================================
 
+    /// <summary>无场景时清空目标帧缓冲，避免删除全部部件后残留上一帧画面（清成与窗口一致的底色）。</summary>
+    public void ClearView(int targetFramebuffer, int width, int height)
+    {
+        if (!_initialized) return;
+        width = Math.Max(1, width);
+        height = Math.Max(1, height);
+        GL.BindFramebuffer(FramebufferTarget.Framebuffer, targetFramebuffer);
+        GL.Viewport(0, 0, width, height);
+        GL.Disable(EnableCap.ScissorTest);
+        GL.Disable(EnableCap.DepthTest);
+        GL.Disable(EnableCap.CullFace);
+        GL.Disable(EnableCap.Blend);
+        GL.ColorMask(true, true, true, true);
+        GL.DepthMask(true);
+        GL.ClearColor(21f / 255f, 23f / 255f, 27f / 255f, 1f);
+        GL.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
+    }
+
     /// <summary>渲染到指定帧缓冲（0 表示窗口默认帧缓冲），尺寸为物理像素。</summary>
     public void Render(SceneData scene, OrbitCamera camera, int width, int height, RenderSettings settings, int targetFramebuffer)
     {
@@ -342,14 +360,16 @@ public sealed class GlRenderer : IDisposable
         GL.UseProgram(_sceneProg);
         GL.UniformMatrix4(_uScene["uViewProj"], 1, false, vpData);
         GL.Uniform3(_uScene["uCamPos"], camPos.X, camPos.Y, camPos.Z);
+        Vector3 lightMul = Lighting.Multiplier(settings);
         GL.Uniform3(_uScene["uKeyDir"], keyDir.X, keyDir.Y, keyDir.Z);
-        GL.Uniform3(_uScene["uKeyCol"], 4.75f, 4.50f, 4.15f);
+        GL.Uniform3(_uScene["uKeyCol"], 4.75f * lightMul.X, 4.50f * lightMul.Y, 4.15f * lightMul.Z);
         GL.Uniform3(_uScene["uFillDir"], fillDir.X, fillDir.Y, fillDir.Z);
-        GL.Uniform3(_uScene["uFillCol"], 1.30f, 1.50f, 1.85f);
+        GL.Uniform3(_uScene["uFillCol"], 1.30f * lightMul.X, 1.50f * lightMul.Y, 1.85f * lightMul.Z);
         GL.Uniform3(_uScene["uRimDir"], rimDir.X, rimDir.Y, rimDir.Z);
-        GL.Uniform3(_uScene["uRimCol"], 2.60f, 3.00f, 3.55f);
-        GL.Uniform3(_uScene["uSkyAmb"], 0.25f, 0.28f, 0.34f);
-        GL.Uniform3(_uScene["uGroundAmb"], 0.080f, 0.075f, 0.070f);
+        GL.Uniform3(_uScene["uRimCol"], 2.60f * lightMul.X, 3.00f * lightMul.Y, 3.55f * lightMul.Z);
+        GL.Uniform3(_uScene["uSkyAmb"], 0.25f * lightMul.X, 0.28f * lightMul.Y, 0.34f * lightMul.Z);
+        GL.Uniform3(_uScene["uGroundAmb"], 0.080f * lightMul.X, 0.075f * lightMul.Y, 0.070f * lightMul.Z);
+        GL.Uniform3(_uScene["uLightMul"], lightMul.X, lightMul.Y, lightMul.Z);
         GL.Uniform1(_uScene["uAlbedoTex"], 0);
         GL.Uniform1(_uScene["uNormalTex"], 1);
         GL.Uniform1(_uScene["uMetalTex"], 2);
@@ -925,6 +945,7 @@ out vec4 outColor;
 uniform vec3 uCamPos;
 uniform vec3 uKeyDir, uKeyCol, uFillDir, uFillCol, uRimDir, uRimCol;
 uniform vec3 uSkyAmb, uGroundAmb;
+uniform vec3 uLightMul;
 uniform vec3 uBaseColor;
 uniform float uMetallicFactor;
 uniform float uRoughness;
@@ -1101,7 +1122,7 @@ void main() {
     color += amb;
 
     vec3 R = reflect(-V, N);
-    vec3 env = studioEnv(R, rough);
+    vec3 env = studioEnv(R, rough) * uLightMul;
     vec3 fEnv = f0 + (max(vec3(1.0 - rough), f0) - f0) * pow(1.0 - ndv, 5.0);
     color += env * fEnv * (1.05 + 0.55 * (1.0 - rough));
 

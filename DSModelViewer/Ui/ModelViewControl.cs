@@ -169,6 +169,24 @@ public sealed class ModelViewControl : Panel
         RequestRender(false);
     }
 
+    /// <summary>整体光照强度倍率（<see cref="Lighting.MinIntensity"/>..<see cref="Lighting.MaxIntensity"/>）。</summary>
+    public void SetLightIntensity(float intensity)
+    {
+        intensity = Math.Clamp(intensity, Lighting.MinIntensity, Lighting.MaxIntensity);
+        if (Math.Abs(_settings.LightIntensity - intensity) < 1e-4f) return;
+        _settings.LightIntensity = intensity;
+        RequestRender(false);
+    }
+
+    /// <summary>光照色温：-1 冷蓝、0 中性、+1 暖黄。</summary>
+    public void SetLightWarmth(float warmth)
+    {
+        warmth = Math.Clamp(warmth, -1f, 1f);
+        if (Math.Abs(_settings.LightWarmth - warmth) < 1e-4f) return;
+        _settings.LightWarmth = warmth;
+        RequestRender(false);
+    }
+
     /// <summary>切换材质分解视图（斜切条带：法线 / 反照率 / 反射率 / 光泽 / 拓扑 / 原始渲染）。</summary>
     public void SetBreakdown(bool enabled)
     {
@@ -264,6 +282,8 @@ public sealed class ModelViewControl : Panel
         UseTextures = _settings.UseTextures,
         Wireframe = _settings.Wireframe,
         Exposure = _settings.Exposure,
+        LightIntensity = _settings.LightIntensity,
+        LightWarmth = _settings.LightWarmth,
         Breakdown = _settings.Breakdown,
         BreakdownFocus = _settings.BreakdownFocus,
     };
