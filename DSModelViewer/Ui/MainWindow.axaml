@@ -1,0 +1,221 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ui="using:DSModelViewer.Ui"
+        x:Class="DSModelViewer.Ui.MainWindow"
+        Width="1280" Height="820"
+        MinWidth="1000" MinHeight="640"
+        WindowStartupLocation="CenterScreen"
+        Title="DS 模型预览器"
+        Icon="/Assets/app.ico"
+        Background="#15181D"
+        DragDrop.AllowDrop="True">
+
+  <Grid RowDefinitions="58,*,28">
+
+    <!-- ===== 顶部工具栏 ===== -->
+    <Border Grid.Row="0" Background="#1B1F25" BorderBrush="#2A3038" BorderThickness="0,0,0,1">
+      <Grid ColumnDefinitions="Auto,*,Auto" Margin="16,0">
+
+        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+          <Border Width="32" Height="32" CornerRadius="9">
+            <Border.Background>
+              <LinearGradientBrush StartPoint="0%,0%" EndPoint="100%,100%">
+                <GradientStop Color="#27C17D" Offset="0"/>
+                <GradientStop Color="#147A4E" Offset="1"/>
+              </LinearGradientBrush>
+            </Border.Background>
+            <TextBlock Text="DS" FontSize="13.5" FontWeight="Bold" Foreground="#FFFFFF"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" LetterSpacing="0.5"/>
+          </Border>
+          <StackPanel VerticalAlignment="Center" Spacing="0">
+            <TextBlock Text="DS 模型预览器" FontSize="15.5" FontWeight="SemiBold" Foreground="#F2F5F9"/>
+            <TextBlock Text="DSAnimStudio 模型预览组件 · 独立版" FontSize="10.5" Foreground="#75808E"/>
+          </StackPanel>
+        </StackPanel>
+
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <Button x:Name="OpenButton" Classes="accent" Content="打开文件" Click="OnOpenClicked"
+                  ToolTip.Tip="选择模型文件（Ctrl+O），支持多选"/>
+          <Button x:Name="AddButton" Content="添加部件" Click="OnAddClicked"
+                  ToolTip.Tip="把新的部件追加到当前场景中，用于分次拼装整套装备"/>
+          <Border Width="1" Height="22" Background="#2E353F" Margin="3,0" VerticalAlignment="Center"/>
+          <Button x:Name="ResetButton" Content="重置视角" Click="OnResetClicked" ToolTip.Tip="重置相机并重新取景（R）"/>
+          <ToggleButton x:Name="WireToggle" Content="线框" IsCheckedChanged="OnWireChanged"
+                        ToolTip.Tip="切换线框模式（W）"/>
+          <ToggleButton x:Name="GridToggle" Content="网格" IsChecked="True" IsCheckedChanged="OnGridChanged"
+                        ToolTip.Tip="显示或隐藏地面网格（G）"/>
+          <ToggleButton x:Name="TexToggle" Content="贴图" IsChecked="True" IsCheckedChanged="OnTexChanged"
+                        ToolTip.Tip="切换贴图，关闭后仅显示材质底色（T）"/>
+          <Border Width="1" Height="22" Background="#2E353F" Margin="3,0" VerticalAlignment="Center"/>
+          <Button x:Name="ShotButton" Content="截图" Click="OnScreenshotClicked" ToolTip.Tip="将当前视角保存为 PNG 图片"/>
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <!-- ===== 主区域 ===== -->
+    <Grid Grid.Row="1" ColumnDefinitions="*,300">
+
+      <!-- 3D 视口 -->
+      <Grid Grid.Column="0" Background="#22262C">
+        <ui:ModelViewControl x:Name="View" />
+
+        <!-- 视角操作提示 -->
+        <Border x:Name="ViewBadge" IsVisible="False"
+                HorizontalAlignment="Left" VerticalAlignment="Top" Margin="14,12"
+                Background="#B814181D" BorderBrush="#33FFFFFF" BorderThickness="1"
+                CornerRadius="7" Padding="10,5" IsHitTestVisible="False">
+          <TextBlock Text="左键旋转 · 右键/Shift+左键 平移 · 滚轮缩放 · 双击重置" FontSize="11" Foreground="#C9D2DC"/>
+        </Border>
+
+        <!-- 空状态 -->
+        <Border x:Name="EmptyPanel" Background="Transparent">
+          <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="13" MaxWidth="560">
+            <Border Width="84" Height="84" CornerRadius="24" Background="#1B2129" BorderBrush="#33414F" BorderThickness="1"
+                    HorizontalAlignment="Center">
+              <Path Width="42" Height="42" Stretch="Uniform"
+                    Data="M12 1.8 L21.2 6.9 L21.2 17.1 L12 22.2 L2.8 17.1 L2.8 6.9 Z M12 1.8 L12 12 M12 12 L21.2 6.9 M12 12 L2.8 6.9"
+                    Stroke="#2BD17E" StrokeThickness="1.4" StrokeJoin="Round" StrokeLineCap="Round"/>
+            </Border>
+            <TextBlock Text="将模型文件拖放到此处" FontSize="23" FontWeight="SemiBold" Foreground="#EDF1F6"
+                       HorizontalAlignment="Center"/>
+            <TextBlock FontSize="12.5" Foreground="#8B96A5" TextAlignment="Center" TextWrapping="Wrap" LineHeight="21"
+                       Text="支持 .partsbnd.dcx、.chrbnd.dcx、.flver、.tpf 与 .zip 压缩包。&#x0a;一次拖入 AM / BD / HD / LG 等多个部件，程序会自动拼装成完整角色。"/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="10" Margin="0,4,0,0">
+              <Button Classes="accent" Content="打开文件" Click="OnOpenClicked" Padding="20,9" FontSize="13"/>
+              <Button Content="查看支持格式" Click="OnHelpClicked" Padding="16,9" FontSize="13"/>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="8" Margin="0,8,0,0">
+              <Border Background="#1E242B" BorderBrush="#2D3641" BorderThickness="1" CornerRadius="12" Padding="10,4">
+                <TextBlock Text="DCX 自动解压" FontSize="10.5" Foreground="#8FA0B2"/>
+              </Border>
+              <Border Background="#1E242B" BorderBrush="#2D3641" BorderThickness="1" CornerRadius="12" Padding="10,4">
+                <TextBlock Text="BND / ZIP 自动拆包" FontSize="10.5" Foreground="#8FA0B2"/>
+              </Border>
+              <Border Background="#1E242B" BorderBrush="#2D3641" BorderThickness="1" CornerRadius="12" Padding="10,4">
+                <TextBlock Text="贴图自动匹配" FontSize="10.5" Foreground="#8FA0B2"/>
+              </Border>
+            </StackPanel>
+          </StackPanel>
+        </Border>
+
+        <!-- 加载遮罩 -->
+        <Border x:Name="LoadingPanel" IsVisible="False" Background="#D915181D">
+          <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="13" Width="380">
+            <TextBlock Text="正在加载模型…" FontSize="18" FontWeight="SemiBold" Foreground="#EDF1F6" HorizontalAlignment="Center"/>
+            <TextBlock x:Name="LoadingText" Text="准备中" FontSize="12" Foreground="#96A2B1"
+                       HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="380"/>
+            <ProgressBar x:Name="LoadingBar" Height="6" Minimum="0" Maximum="1" Value="0"/>
+            <TextBlock Text="首次加载会解码贴图，较大的模型可能需要几秒钟" FontSize="11" Foreground="#697584"
+                       HorizontalAlignment="Center"/>
+          </StackPanel>
+        </Border>
+      </Grid>
+
+      <!-- 右侧信息栏 -->
+      <Border Grid.Column="1" Background="#191D23" BorderBrush="#2A3038" BorderThickness="1,0,0,0">
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Margin="15,13,15,14" Spacing="11">
+
+            <TextBlock Text="场景信息" FontSize="13.5" FontWeight="SemiBold" Foreground="#E8EDF3"/>
+
+            <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="8" RowSpacing="8">
+              <Border Grid.Row="0" Grid.Column="0" Background="#20262E" BorderBrush="#2B333D" BorderThickness="1" CornerRadius="9" Padding="11,9">
+                <StackPanel Spacing="0">
+                  <TextBlock x:Name="StatParts" Text="0" FontSize="20" FontWeight="SemiBold" Foreground="#F2F6FA"/>
+                  <TextBlock Text="部件" FontSize="11" Foreground="#7E8A99"/>
+                </StackPanel>
+              </Border>
+              <Border Grid.Row="0" Grid.Column="1" Background="#20262E" BorderBrush="#2B333D" BorderThickness="1" CornerRadius="9" Padding="11,9">
+                <StackPanel Spacing="0">
+                  <TextBlock x:Name="StatTris" Text="0" FontSize="20" FontWeight="SemiBold" Foreground="#F2F6FA"/>
+                  <TextBlock Text="三角面" FontSize="11" Foreground="#7E8A99"/>
+                </StackPanel>
+              </Border>
+              <Border Grid.Row="1" Grid.Column="0" Background="#20262E" BorderBrush="#2B333D" BorderThickness="1" CornerRadius="9" Padding="11,9">
+                <StackPanel Spacing="0">
+                  <TextBlock x:Name="StatVerts" Text="0" FontSize="20" FontWeight="SemiBold" Foreground="#F2F6FA"/>
+                  <TextBlock Text="顶点" FontSize="11" Foreground="#7E8A99"/>
+                </StackPanel>
+              </Border>
+              <Border Grid.Row="1" Grid.Column="1" Background="#20262E" BorderBrush="#2B333D" BorderThickness="1" CornerRadius="9" Padding="11,9">
+                <StackPanel Spacing="0">
+                  <TextBlock x:Name="StatTextures" Text="0" FontSize="20" FontWeight="SemiBold" Foreground="#F2F6FA"/>
+                  <TextBlock Text="已用贴图" FontSize="11" Foreground="#7E8A99"/>
+                </StackPanel>
+              </Border>
+            </Grid>
+
+            <Border Height="1" Background="#272E37"/>
+
+            <Grid ColumnDefinitions="*,Auto">
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <Border Width="3" Height="13" CornerRadius="2" Background="#2BD17E" VerticalAlignment="Center"/>
+                <TextBlock Text="已加载部件" FontSize="12.5" FontWeight="SemiBold" Foreground="#E8EDF3" VerticalAlignment="Center"/>
+              </StackPanel>
+              <TextBlock x:Name="PartCountText" Grid.Column="1" Text="0 个" FontSize="11.5" Foreground="#7E8A99" VerticalAlignment="Center"/>
+            </Grid>
+
+            <Border x:Name="NoPartsBorder" Background="#1E242B" BorderBrush="#2B333D" BorderThickness="1" CornerRadius="9" Padding="12,11">
+              <TextBlock Text="尚未加载模型。打开或拖入部件后，可在这里单独隐藏或显示每个部件。"
+                         FontSize="11.5" Foreground="#76828F" TextWrapping="Wrap" LineHeight="18"/>
+            </Border>
+
+            <StackPanel x:Name="PartsPanel" Spacing="6"/>
+
+            <Border x:Name="WarningPanel" IsVisible="False" Background="#2A2214" BorderBrush="#5C4A24" BorderThickness="1" CornerRadius="9" Padding="11,9">
+              <StackPanel Spacing="5">
+                <TextBlock Text="提示" FontSize="12" FontWeight="SemiBold" Foreground="#F0C674"/>
+                <StackPanel x:Name="WarningList" Spacing="3"/>
+              </StackPanel>
+            </Border>
+
+            <Border Height="1" Background="#272E37"/>
+
+            <TextBlock Text="操作说明" FontSize="12.5" FontWeight="SemiBold" Foreground="#E8EDF3"/>
+
+            <StackPanel Spacing="6">
+              <Grid ColumnDefinitions="98,*">
+                <TextBlock Text="左键拖动" FontSize="11.5" Foreground="#B5C0CC"/>
+                <TextBlock Grid.Column="1" Text="旋转视角" FontSize="11.5" Foreground="#7E8A99"/>
+              </Grid>
+              <Grid ColumnDefinitions="98,*">
+                <TextBlock Text="右键 / Shift+左键" FontSize="11.5" Foreground="#B5C0CC"/>
+                <TextBlock Grid.Column="1" Text="平移视角" FontSize="11.5" Foreground="#7E8A99"/>
+              </Grid>
+              <Grid ColumnDefinitions="98,*">
+                <TextBlock Text="滚轮" FontSize="11.5" Foreground="#B5C0CC"/>
+                <TextBlock Grid.Column="1" Text="缩放" FontSize="11.5" Foreground="#7E8A99"/>
+              </Grid>
+              <Grid ColumnDefinitions="98,*">
+                <TextBlock Text="双击 / R" FontSize="11.5" Foreground="#B5C0CC"/>
+                <TextBlock Grid.Column="1" Text="重置视角" FontSize="11.5" Foreground="#7E8A99"/>
+              </Grid>
+              <Grid ColumnDefinitions="98,*">
+                <TextBlock Text="W / G / T" FontSize="11.5" Foreground="#B5C0CC"/>
+                <TextBlock Grid.Column="1" Text="线框 / 网格 / 贴图" FontSize="11.5" Foreground="#7E8A99"/>
+              </Grid>
+              <Grid ColumnDefinitions="98,*">
+                <TextBlock Text="Ctrl + O" FontSize="11.5" Foreground="#B5C0CC"/>
+                <TextBlock Grid.Column="1" Text="打开文件" FontSize="11.5" Foreground="#7E8A99"/>
+              </Grid>
+            </StackPanel>
+
+            <Border Height="1" Background="#272E37"/>
+
+            <TextBlock FontSize="10.5" Foreground="#5F6B79" TextWrapping="Wrap" LineHeight="17"
+                       Text="模型解析基于 SoulsFormatsNEXT，渲染与预览逻辑参考 DSAnimStudio。当前为静态绑定姿态预览。"/>
+          </StackPanel>
+        </ScrollViewer>
+      </Border>
+    </Grid>
+
+    <!-- ===== 底部状态栏 ===== -->
+    <Border Grid.Row="2" Background="#16191E" BorderBrush="#2A3038" BorderThickness="0,1,0,0">
+      <Grid ColumnDefinitions="*,Auto" Margin="14,0">
+        <TextBlock x:Name="StatusText" VerticalAlignment="Center" FontSize="11.5" Foreground="#8B96A5"
+                   Text="就绪 · 拖放模型文件到窗口，或点击「打开文件」"/>
+        <TextBlock x:Name="StatusRight" Grid.Column="1" VerticalAlignment="Center" FontSize="11.5" Foreground="#697585"/>
+      </Grid>
+    </Border>
+  </Grid>
+</Window>

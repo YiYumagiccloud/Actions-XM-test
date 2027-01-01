@@ -1,0 +1,78 @@
+name: 构建 DS 模型预览器 (DSModelViewer)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'DSModelViewer/**'
+      - '.github/workflows/DSModelViewer_build.yml'
+  # 手动触发时可以填写版本号并自动创建 Release
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号（作为 Release 的 tag，例如 v1.0.0，实际发布为 <version>-dsmodelviewer）'
+        required: true
+        default: 'v1.0.0'
+        type: string
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    permissions:
+      contents: write
+
+    steps:
+    - name: 检出仓库
+      uses: actions/checkout@v4
+
+    - name: 安装 .NET 9 SDK
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: '9.0.x'
+
+    - name: 发布 win-x64 自包含版本
+      shell: pwsh
+      run: |
+        dotnet publish DSModelViewer\DSModelViewer.csproj -c Release -r win-x64 --self-contained true -o publish
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        Copy-Item DSModelViewer\README.md publish\使用说明.md -Force
+        Copy-Item DSModelViewer\docs\preview.png publish\预览图.png -Force
+        Get-Item publish\DSModelViewer.exe, publish\oo2core_9_win64.dll | Select-Object Name, Length
+
+    - name: 打包为 ZIP
+      shell: pwsh
+      run: |
+        if (Test-Path DSModelViewer-win-x64.zip) { Remove-Item DSModelViewer-win-x64.zip -Force }
+        Compress-Archive -Path publish\* -DestinationPath DSModelViewer-win-x64.zip -CompressionLevel Optimal
+        Get-Item DSModelViewer-win-x64.zip | Select-Object Name, Length
+
+    - name: 上传构建产物（Artifact）
+      uses: actions/upload-artifact@v4
+      with:
+        name: DSModelViewer-win-x64
+        path: DSModelViewer-win-x64.zip
+        retention-days: 30
+
+    - name: 自动创建 Release 并上传压缩包
+      if: github.event_name == 'workflow_dispatch'
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: ${{ github.event.inputs.version }}-dsmodelviewer
+        name: DS 模型预览器 ${{ github.event.inputs.version }}
+        body: |
+          ## DS 模型预览器 ${{ github.event.inputs.version }}
+
+          从 DSAnimStudio 拆出来的独立模型预览工具（Windows x64，自包含，无需安装 .NET）。
+
+          - 拖放或「打开文件」：支持 `.partsbnd.dcx`、`.chrbnd.dcx`、`.flver`、`.tpf`、`.zip`
+          - 一次拖入 AM / BD / HD / LG 等多个部件自动拼装成完整角色
+          - 中文界面；支持旋转 / 平移 / 缩放、线框、网格、贴图开关、部件显隐与 PNG 截图
+          - 已内置 `oo2core_9_win64.dll`，可直接解压 DS3 的 KRAK 压缩文件
+
+          解压 `DSModelViewer-win-x64.zip` 后运行 `DSModelViewer.exe` 即可。
+        files: DSModelViewer-win-x64.zip
+        generate_release_notes: false
+        target_commitish: ${{ github.sha }}
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
