@@ -1,7 +1,7 @@
 using System.Numerics;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using OpenTK.Graphics.OpenGL4;
-using OTK = OpenTK.Mathematics;
 
 namespace DSModelViewer.Core;
 
@@ -58,6 +58,7 @@ public sealed class GlRenderer : IDisposable
     // ---------- 渲染目标 ----------
     private int _msaaFbo, _msaaColor, _msaaDepth, _msaaW, _msaaH, _msaaSamples;
     private int _resolveFbo, _resolveTex, _resolveW, _resolveH;
+    private bool _msaaFloat, _resolveFloat;
     private int _capFbo, _capColor, _capDepth, _capW, _capH;
     private int _samples = 1;
     private bool _aniso;
@@ -94,12 +95,14 @@ public sealed class GlRenderer : IDisposable
     {
         if (_initialized) return;
 
+        // OpenTK 对缺失的函数指针不做检查，直接 calli 会触发访问冲突（0xc0000005）。
+        // 先用入口点自检确认本渲染器用到的每个函数都存在，缺失时抛出托管异常以便回退 CPU。
+        EnsureRequiredEntryPoints();
+
         VersionText = GL.GetString(StringName.Version) ?? "";
         RendererText = GL.GetString(StringName.Renderer) ?? "";
         _isEs = VersionText.Contains("OpenGL ES", StringComparison.OrdinalIgnoreCase);
-
-        string ext = GL.GetString(StringName.Extensions) ?? "";
-        _aniso = (!_isEs && ext.Length == 0) || ext.Contains("GL_EXT_texture_filter_anisotropic", StringComparison.Ordinal);
+        _aniso = DetectAnisotropicSupport();
 
         int maxSamples = 1;
         try { maxSamples = GL.GetInteger((GetPName)0x8D57); } catch { maxSamples = 1; } // GL_MAX_SAMPLES
@@ -186,6 +189,84 @@ public sealed class GlRenderer : IDisposable
         _initialized = true;
     }
 
+    /// <summary>
+    /// 本渲染器实际调用到的全部 GL 函数名。OpenTK 在函数缺失时仍会调用空指针并导致进程崩溃，
+    /// 因此初始化前逐一校验这些入口点是否已由当前上下文成功解析。
+    /// </summary>
+    private static readonly string[] RequiredEntryPoints =
+    {
+        "glActiveTexture", "glAttachShader", "glBindBuffer", "glBindFramebuffer", "glBindRenderbuffer",
+        "glBindTexture", "glBindVertexArray", "glBlendFuncSeparate", "glBlitFramebuffer", "glBufferData",
+        "glCheckFramebufferStatus", "glClear", "glClearColor", "glColorMask", "glCompileShader",
+        "glCreateProgram", "glCreateShader", "glCullFace", "glDeleteBuffers", "glDeleteFramebuffers",
+        "glDeleteProgram", "glDeleteRenderbuffers", "glDeleteShader", "glDeleteTextures", "glDeleteVertexArrays",
+        "glDepthFunc", "glDepthMask", "glDisable", "glDrawArrays", "glDrawElements", "glEnable",
+        "glEnableVertexAttribArray", "glFramebufferRenderbuffer", "glFramebufferTexture2D", "glFrontFace",
+        "glGenBuffers", "glGenFramebuffers", "glGenRenderbuffers", "glGenTextures", "glGenVertexArrays",
+        "glGetIntegerv", "glGetProgramiv", "glGetProgramInfoLog", "glGetShaderiv", "glGetShaderInfoLog",
+        "glGetString", "glGetStringi", "glGetUniformLocation", "glLinkProgram", "glPixelStorei",
+        "glReadBuffer", "glReadPixels", "glRenderbufferStorage", "glRenderbufferStorageMultisample",
+        "glShaderSource", "glTexImage2D", "glTexParameteri", "glTexParameterf", "glUniform1f", "glUniform1i",
+        "glUniform2f", "glUniform3f", "glUniformMatrix4fv", "glUseProgram", "glVertexAttribPointer", "glViewport",
+    };
+
+    private static void EnsureRequiredEntryPoints()
+    {
+        try
+        {
+            var type = typeof(GL);
+            var namesField = type.GetField("EntryPointNames", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            var pointsField = type.GetField("EntryPoints", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            if (namesField?.GetValue(null) is not string[] names || pointsField?.GetValue(null) is not IntPtr[] points)
+                return; // OpenTK 内部字段变化时跳过校验，不影响正常使用
+
+            var index = new Dictionary<string, int>(names.Length);
+            int n = Math.Min(names.Length, points.Length);
+            for (int i = 0; i < n; i++) index[names[i]] = i;
+
+            var missing = new List<string>();
+            foreach (string fn in RequiredEntryPoints)
+                if (!index.TryGetValue(fn, out int i) || points[i] == IntPtr.Zero)
+                    missing.Add(fn);
+
+            if (missing.Count > 0)
+            {
+                throw new InvalidOperationException(
+                    "当前 OpenGL 环境缺少必要函数：" + string.Join(", ", missing.Take(8)) +
+                    (missing.Count > 8 ? $" 等 {missing.Count} 个" : ""));
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            throw;
+        }
+        catch
+        {
+            // 反射读取失败（例如裁剪导致字段被移除）时不做拦截
+        }
+    }
+
+    /// <summary>检测各向异性过滤支持。GL 3.0+ / ES 3.0 用索引枚举扩展，避免调用已移除的 GL_EXTENSIONS 查询。</summary>
+    private bool DetectAnisotropicSupport()
+    {
+        try
+        {
+            int count = GL.GetInteger((GetPName)0x821D); // GL_NUM_EXTENSIONS
+            count = Math.Clamp(count, 0, 8192);
+            for (int i = 0; i < count; i++)
+            {
+                string name = GL.GetString(StringNameIndexed.Extensions, (uint)i) ?? "";
+                if (name.Contains("GL_EXT_texture_filter_anisotropic", StringComparison.Ordinal))
+                    return true;
+            }
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private static string ExtractGlVersion(string v)
     {
         int space = v.IndexOf(' ');
@@ -220,7 +301,7 @@ public sealed class GlRenderer : IDisposable
         }
 
         EnsureMsaa(width, height);
-        EnsureResolve(width, height);
+        EnsureResolve(width, height, _msaaFloat);
 
         camera.GetBasis(out Vector3 camPos, out Vector3 camRight, out Vector3 camUp, out Vector3 camForward);
         Vector3 toCam = -camForward;
@@ -246,7 +327,9 @@ public sealed class GlRenderer : IDisposable
         GL.ColorMask(true, true, true, true);
         GL.DepthMask(true);
         GL.ClearColor(0f, 0f, 0f, 0f);
-        GL.ClearDepth(1.0);
+        // 注意：不要调用 GL.ClearDepth(double)，它会映射到桌面专属的 glClearDepth，
+        // 而 OpenGL ES / ANGLE 只提供 glClearDepthf，缺入口点时 OpenTK 会调用空指针导致崩溃。
+        // 深度清除值默认就是 1.0，本渲染器从未修改它。
         GL.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
         GL.Enable(EnableCap.DepthTest);
         GL.DepthFunc(DepthFunction.Less);
@@ -534,9 +617,19 @@ public sealed class GlRenderer : IDisposable
         for (int level = 0; level < tex.Mips.Count; level++)
         {
             MipLevel mip = tex.Mips[level];
+            if (mip.Width <= 0 || mip.Height <= 0) continue;
+            byte[] px = mip.Pixels;
+            int need = mip.Width * mip.Height * 4;
+            if (px.Length < need)
+            {
+                // 数据短于声明尺寸时补齐，避免驱动按 宽×高×4 读取时越界
+                byte[] padded = new byte[need];
+                System.Buffer.BlockCopy(px, 0, padded, 0, px.Length);
+                px = padded;
+            }
             unsafe
             {
-                fixed (byte* p = mip.Pixels)
+                fixed (byte* p = px)
                     GL.TexImage2D(TextureTarget.Texture2D, level, internalFormat, mip.Width, mip.Height, 0,
                         PixelFormat.Rgba, PixelType.UnsignedByte, (IntPtr)p);
             }
@@ -610,6 +703,7 @@ public sealed class GlRenderer : IDisposable
             if (TryCreateMsaa(w, h, samples, fmt))
             {
                 _msaaSamples = samples;
+                _msaaFloat = fmt == 0x881A;
                 return;
             }
             DeleteMsaa();
@@ -636,24 +730,27 @@ public sealed class GlRenderer : IDisposable
         return status == FramebufferErrorCode.FramebufferComplete;
     }
 
-    private void EnsureResolve(int w, int h)
+    private void EnsureResolve(int w, int h, bool floatFormat)
     {
-        if (_resolveFbo != 0 && _resolveW == w && _resolveH == h) return;
+        if (_resolveFbo != 0 && _resolveW == w && _resolveH == h && _resolveFloat == floatFormat) return;
         if (_resolveFbo != 0)
         {
             GL.DeleteFramebuffer(_resolveFbo);
             GL.DeleteTexture(_resolveTex);
+            _resolveFbo = 0;
+            _resolveTex = 0;
         }
         _resolveW = w;
         _resolveH = h;
 
-        // HDR（RGBA16F）优先；若平台不支持浮点颜色附件，退回 RGBA8 以便 OpenGL ES 3.0 / ANGLE 也能正常显示
-        if (TryCreateResolve(w, h, hdr: true)) return;
-        GL.DeleteFramebuffer(_resolveFbo);
-        GL.DeleteTexture(_resolveTex);
-        _resolveFbo = 0;
-        _resolveTex = 0;
-        TryCreateResolve(w, h, hdr: false);
+        // 与 MSAA 颜色缓冲保持相同格式（浮点优先，不支持时退回 RGBA8），
+        // 避免 glBlitFramebuffer 因源/目标格式不匹配而失败导致黑屏。
+        _resolveFloat = floatFormat;
+        if (!TryCreateResolve(w, h, floatFormat) && floatFormat)
+        {
+            _resolveFloat = false;
+            TryCreateResolve(w, h, hdr: false);
+        }
     }
 
     private bool TryCreateResolve(int w, int h, bool hdr)
@@ -871,12 +968,12 @@ vec3 studioEnv(vec3 r, float rough) {
 
 void main() {
     if (uForceMode == 1) {
-        // 线框模式下的填充色（与 CPU 版一致的深色底）
+        // solid fill color for wireframe mode (dark backdrop, same as CPU renderer)
         outColor = vec4(24.0 / 255.0, 28.0 / 255.0, 32.0 / 255.0, 1.0);
         return;
     }
     if (uForceMode == 2) {
-        // 预先补偿曝光/色调映射，使线框边线最终接近 sRGB(150,235,175)
+        // pre-compensated for exposure/tonemap so wire edges land near sRGB(150,235,175)
         outColor = vec4(0.24, 1.10, 0.40, 0.52);
         return;
     }
@@ -909,7 +1006,7 @@ void main() {
     if (uUseTextures == 1 && uHasAlbedo == 1) {
         vec4 a = texture(uAlbedoTex, vUV);
         if (a.a < 0.04) discard;
-        albedo = a.rgb; // SRGB8_ALPHA8 硬件解码，已在线性空间
+        albedo = a.rgb; // SRGB8_ALPHA8 is decoded by hardware, already linear
     } else {
         albedo = uBaseColor;
     }
@@ -991,7 +1088,7 @@ void main() {
     float axisZ = 1.0 - clamp(abs(p.y) / max(fwidth(p.y) * 1.7, 1e-6), 0.0, 1.0);
     float axis = max(axisX, axisZ);
 
-    // 线性颜色经过 ACES + gamma 后接近目标 sRGB（值已预先提亮补偿）
+    // linear colors pre-brightened so ACES + gamma lands on the target sRGB values
     vec3 minorCol = vec3(0.010, 0.66, 0.076);
     vec3 majorCol = vec3(0.048, 1.07, 0.153);
     vec3 axisCol = vec3(1.15, 1.01, 0.011);
@@ -1008,7 +1105,7 @@ void main() {
 out vec2 vUV;
 void main() {
     vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
-    // 覆盖整个屏幕的大三角形：NDC 范围 -1..3，屏幕内对应的 uv 正好是 0..1
+    // fullscreen triangle: NDC spans -1..3, and uv inside the screen maps to 0..1
     vUV = p;
     gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
 }
@@ -1034,7 +1131,7 @@ void main() {
     vec3 tm = vec3(acesChannel(lin.r), acesChannel(lin.g), acesChannel(lin.b));
     vec3 disp = pow(tm, vec3(1.0 / 2.2));
 
-    // 背景竖向渐变（顶部略亮）：sRGB (59,62,67) → (37,39,42)
+    // vertical background gradient (brighter on top): sRGB (59,62,67) -> (37,39,42)
     float t = clamp(1.0 - vUV.y, 0.0, 1.0);
     float sm = t * t * (3.0 - 2.0 * t);
     vec3 bg = mix(vec3(59.0, 62.0, 67.0) / 255.0, vec3(37.0, 39.0, 42.0) / 255.0, sm);
