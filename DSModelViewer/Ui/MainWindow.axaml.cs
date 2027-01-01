@@ -343,6 +343,7 @@ public partial class MainWindow : Window
                 string matName = string.IsNullOrEmpty(mesh.Material.Name) ? "未命名材质" : mesh.Material.Name;
                 AddRole(mesh.Material.Albedo, "基础色", matName);
                 AddRole(mesh.Material.Normal, "法线", matName);
+                AddRole(mesh.Material.Normal, "光泽", matName); // _n 的 B 通道存放光泽度（1 − 粗糙度）
                 AddRole(mesh.Material.Metallic, "金属度", matName);
             }
 
@@ -455,7 +456,8 @@ public partial class MainWindow : Window
             Child = grid,
         };
         var tip = $"{tex.Name}\n用途：{tipRoles}\n分辨率：{tex.Width}×{tex.Height} · Mip {tex.MipCount} 级"
-                  + (tex.HasAlpha ? " · 含透明通道" : "") + "\n点击查看大图与 R / G / B / A 各通道";
+                  + (tex.HasAlpha ? (roles != null && roles.Contains("基础色") ? " · 含透明 / 镂空通道" : " · 含 A 通道数据") : "")
+                  + "\n点击查看大图与 R / G / B / A 各通道";
         ToolTip.SetTip(row, tip);
         row.PointerPressed += (_, e) =>
         {
@@ -784,6 +786,7 @@ public partial class MainWindow : Window
             "· 视口左上角实时显示部件、顶点、三角形与贴图数量\n" +
             "· 视口右上角的圆角按钮（三条斜线图标）用于切换「材质分解视图」：在原始视图点击它进入条带选择界面（模型沿斜线分成 法线 / 反照率 / 反射率 / 光泽 / 拓扑 / 原始渲染 六个条带），点击任意条带即可全屏查看该通道；在全屏通道里再点这个按钮（或按 B）回到条带选择界面；若在条带选择界面不作选择、再点一次按钮（或再按 B），则返回原始视图。全屏查看时按 Esc 也回到条带选择界面，在条带选择界面按 Esc 直接返回原始视图\n" +
             "· 右侧「贴图」页列出全部贴图及用途，点击任意贴图可打开查看器：大图缩放平移，R / G / B / A 分通道查看，并显示通道用途、像素统计与引用材质\n" +
+            "· DS3 贴图通道：_a 的 RGB 是基础色、A 是镂空遮罩；_n 的 RG 是切线空间法线 X / Y，B 是光泽度 gloss（1 − 粗糙度），不是法线 Z；_m 只有 R 是金属度遮罩\n" +
             "· 右侧「部件」页可单独隐藏或显示某个部件\n" +
             "· 查看器快捷键：1–5 切换通道，← → 切换贴图，Esc 返回\n" +
             "· 视口使用 OpenGL GPU 加速渲染；若显卡驱动不可用会自动回退到 CPU 软件渲染，并在状态栏右侧标明\n\n" +

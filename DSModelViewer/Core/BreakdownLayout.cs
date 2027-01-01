@@ -29,10 +29,10 @@ public static class BreakdownLayout
     /// <summary>条带通道顺序（从左到右）。</summary>
     public static readonly ChannelInfo[] Channels =
     {
-        new("法线", "NORMAL", "法线贴图（切线空间）：RGB 记录表面微观朝向，主色为蓝紫。"),
-        new("反照率", "ALBEDO", "基础色贴图（去除光照）：物体固有色与花纹。"),
-        new("反射率", "REFLECTIVITY", "金属度贴图：越亮越接近金属，环境反射越强。"),
-        new("光泽", "GLOSS", "1 − 粗糙度：越亮表面越光滑，高光越锐利。"),
+        new("法线", "NORMAL", "法线贴图（_n）的 RG：切线空间法线 X / Y，Z 由 RG 重建；_n 的蓝色通道是光泽度而不是法线 Z。"),
+        new("反照率", "ALBEDO", "基础色贴图（_a.RGB）：物体固有色与花纹，已去除光照。"),
+        new("反射率", "REFLECTIVITY", "金属度 / 反射遮罩（_m.R）：越亮越接近金属，环境反射越强。"),
+        new("光泽", "GLOSS", "法线贴图 _n 的蓝色通道：光泽度 gloss = 1 − 粗糙度，越亮表面越光滑、高光越锐利。"),
         new("拓扑", "TOPOLOGY", "线框视图：灰色实体表面叠加网格边线，展示布线走向与密度。"),
         new("原始渲染", "FINAL", "正常光照与贴图渲染；点击这一条带直接返回普通视图。"),
     };

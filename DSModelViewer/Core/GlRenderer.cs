@@ -1018,9 +1018,18 @@ void main() {
     if (!gl_FrontFacing) N = -N;
 
     vec3 normalRaw = N * 0.5 + 0.5;
+    // DS3 packs gloss (1 - roughness) into the normal map's blue channel, so the
+    // material's fallback roughness is only used when no normal map is bound.
+    float gloss = 1.0 - clamp(uRoughness, 0.06, 1.0);
     if (uUseTextures == 1 && uHasNormal == 1) {
         vec3 nt = texture(uNormalTex, vUV).xyz;
-        normalRaw = nt;
+        gloss = nt.z;
+        float nx = nt.x * 2.0 - 1.0;
+        float ny = nt.y * 2.0 - 1.0;
+        float nz2 = 1.0 - nx * nx - ny * ny;
+        float nz = nz2 > 0.0 ? sqrt(nz2) : 0.0;
+        // tangent-space normal with the Z rebuilt from RG (B is gloss, not Z)
+        normalRaw = vec3(nt.x, nt.y, nz * 0.5 + 0.5);
         if (uHasTangent == 1) {
             vec3 t = vTangent.xyz;
             t -= N * dot(N, t);
@@ -1028,10 +1037,6 @@ void main() {
                 t = normalize(t);
                 float handed = vTangent.w < 0.0 ? -1.0 : 1.0;
                 vec3 b = cross(N, t) * handed;
-                float nx = nt.x * 2.0 - 1.0;
-                float ny = nt.y * 2.0 - 1.0;
-                float nz2 = 1.0 - nx * nx - ny * ny;
-                float nz = nz2 > 0.0 ? sqrt(nz2) : 0.0;
                 vec3 nv = t * nx + b * ny + N * nz;
                 float l = length(nv);
                 if (l > 1e-6) N = nv / l;
@@ -1053,7 +1058,8 @@ void main() {
         metallic *= texture(uMetalTex, vUV).r;
     }
     metallic = clamp(metallic, 0.0, 1.0);
-    float rough = clamp(uRoughness, 0.06, 1.0);
+    gloss = clamp(gloss, 0.0, 1.0);
+    float rough = clamp(1.0 - gloss, 0.06, 1.0);
 
     if (uBreakdown == 1) {
         int band = breakdownBand();
@@ -1063,7 +1069,7 @@ void main() {
             if (band == 0) c = normalRaw;
             else if (band == 1) c = pow(max(albedo, vec3(0.0)), vec3(1.0 / 2.2));
             else if (band == 2) c = vec3(metallic);
-            else if (band == 3) c = vec3(1.0 - rough);
+            else if (band == 3) c = vec3(gloss);
             else {
                 // topology: light grey surface with soft half-lambert form shading; dark edges come from the wire pass
                 float sh = 0.5 + 0.5 * dot(N, normalize(vec3(0.25, 0.80, -0.45)));

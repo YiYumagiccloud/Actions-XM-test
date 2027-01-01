@@ -251,7 +251,9 @@ public partial class TextureViewer : UserControl
         _canvas.SetBitmap(null);
 
         _titleText.Text = tex.Name;
-        _metaText.Text = $"{tex.Width}×{tex.Height} · Mip {tex.MipCount} 级 · {(tex.HasAlpha ? "含透明通道" : "不透明")}";
+        bool albedoKind = item.Roles.Contains("基础色");
+        string alphaNote = !tex.HasAlpha ? "无 A 数据" : albedoKind ? "含透明 / 镂空通道" : "含 A 通道数据";
+        _metaText.Text = $"{tex.Width}×{tex.Height} · Mip {tex.MipCount} 级 · {alphaNote}";
         _indexText.Text = $"{_index + 1} / {_items.Count}";
         _prevButton.IsEnabled = _items.Count > 1;
         _nextButton.IsEnabled = _items.Count > 1;
@@ -409,6 +411,7 @@ public partial class TextureViewer : UserControl
     {
         if (roles.Contains("法线")) return "normal";
         if (roles.Contains("金属度")) return "metallic";
+        if (roles.Contains("反射率")) return "reflectance";
         if (roles.Contains("基础色")) return "albedo";
         return "unknown";
     }
@@ -416,11 +419,13 @@ public partial class TextureViewer : UserControl
     private static string RoleDescription(string[] roles)
     {
         if (roles.Contains("基础色"))
-            return "基础色贴图（_a）：模型表面的漫反射颜色，按 sRGB 解释。RGB 决定看到的颜色，A 通道用作不透明度 / 镂空遮罩。";
+            return "基础色贴图（_a）：模型表面的固有色，按 sRGB 解释。RGB 是颜色本身（Dark Souls 3 的金属区域通常画得较暗），A 通道用作不透明度 / 镂空遮罩。";
         if (roles.Contains("法线"))
-            return "法线贴图（_n）：切线空间法线，记录表面朝向的细微起伏。R、G 对应切线空间的 X / Y 分量（0.5 表示平坦），本预览器只用 RG 重建法线。";
+            return "法线 + 光泽贴图（_n）：Dark Souls 3 的打包方式很特别——R、G 是切线空间法线的 X / Y 分量，蓝色通道 B 不是法线 Z，而是光泽度 gloss（1 − 粗糙度）；A 通道在部分部件里存放附加遮罩。渲染时用 RG 重建法线 Z，B 决定表面的光滑程度与高光锐利度。";
         if (roles.Contains("金属度"))
-            return "金属度贴图（_m）：控制表面的金属属性。本预览器读取 R 通道作为金属度遮罩（越亮越像金属），粗糙度由材质名推断，G / B / A 暂未参与渲染。";
+            return "金属度贴图（_m）：单通道灰度图，只有 R 通道有效——白色表示金属（铠甲、武器），黑色表示非金属（布料、皮革），中间值为过渡。G、B 在这套贴图里恒为 0、A 恒为 255，都不承载信息；粗糙度 / 光泽不在这张图里，而在法线贴图 _n 的蓝色通道。";
+        if (roles.Contains("反射率"))
+            return "反射率贴图（_r）：高光反射颜色 F0（specular workflow），金属的反射颜色写在这里，非金属接近黑色。";
         return "该贴图没有被当前材质引用，或用途未知，仍可逐通道查看其内容。";
     }
 
@@ -429,9 +434,11 @@ public partial class TextureViewer : UserControl
         if (roles.Contains("基础色"))
             return "按原始 RGBA 显示基础色贴图，透明像素处露出棋盘格。";
         if (roles.Contains("法线"))
-            return "按原始 RGBA 显示法线贴图，颜色是法线方向的编码（整体偏蓝紫色表示朝向表面外侧）。";
+            return "按原始 RGBA 显示法线贴图：R / G 是切线空间法线方向，B 通道是光泽度而不是法线 Z，所以它不像常见的蓝紫色法线图，而是偏灰、带明暗斑块——亮的地方更光滑。";
         if (roles.Contains("金属度"))
-            return "按原始 RGBA 显示金属度贴图，通常红色越亮表示金属度越高。";
+            return "按原始 RGBA 显示金属度贴图：只有红色通道有内容，越亮金属度越高。";
+        if (roles.Contains("反射率"))
+            return "按原始 RGBA 显示反射率（F0）贴图。";
         return "按原始 RGBA 显示贴图内容。";
     }
 
@@ -450,17 +457,24 @@ public partial class TextureViewer : UserControl
             },
             "normal" => mode switch
             {
-                1 => "切线空间法线的 X 分量，0.5（中灰）表示不向左右倾斜，越亮 / 越暗表示朝右 / 朝左偏转。",
-                2 => "切线空间法线的 Y 分量，0.5（中灰）表示不向上下倾斜。",
-                3 => "切线空间法线的 Z 分量（本预览器只读取 RG 并重建 Z，因此单独看 B 没有直接的渲染意义）。",
-                _ => "法线贴图的附加数据，Dark Souls 3 的 BC5 法线通常不含有效 A 通道，预览器不读取。",
+                1 => "切线空间法线的 X 分量，0.5（中灰）表示不向左右倾斜，越亮 / 越暗表示朝右 / 朝左偏转。渲染时与 G 一起重建法线。",
+                2 => "切线空间法线的 Y 分量，0.5（中灰）表示不向上下倾斜。渲染时与 R 一起重建法线。",
+                3 => "光泽度 gloss（1 − 粗糙度），不是法线 Z！越亮表面越光滑、高光越锐利；越暗越粗糙、越哑光。渲染时用它决定材质的粗糙度。",
+                _ => "附加遮罩 / 强度：部分部件的法线贴图会在 A 通道里存额外数据（如金属度、反射率乘数），其余贴图为全白。当前版本未读取。",
             },
             "metallic" => mode switch
             {
-                1 => "金属度遮罩。本预览器把 R 通道乘入材质的金属度：越亮，镜面反射越强、漫反射越弱。",
-                2 => "Dark Souls 3 常用它存放粗糙度 / 高光细节；本预览器暂未读取（粗糙度由材质名推断）。",
-                3 => "辅助遮罩，本预览器未读取。",
-                _ => "辅助遮罩，本预览器未读取。",
+                1 => "金属度遮罩（唯一有效的通道）：越亮金属感越强——白色为金属（高光颜色接近基础色、环境反射强），黑色为非金属（布料、皮革）。",
+                2 => "未使用。_m 是单通道（BC4）贴图，绿色通道恒为 0。",
+                3 => "未使用。蓝色通道恒为 0——粗糙度 / 光泽不在 _m 里，而在法线贴图 _n 的蓝色通道。",
+                _ => "未使用。Alpha 通道恒为 255（不透明）。",
+            },
+            "reflectance" => mode switch
+            {
+                1 => "高光反射颜色 F0 的红色分量。",
+                2 => "高光反射颜色 F0 的绿色分量。",
+                3 => "高光反射颜色 F0 的蓝色分量。",
+                _ => "反射率贴图的附加遮罩。",
             },
             _ => mode switch
             {
@@ -502,9 +516,13 @@ public partial class TextureViewer : UserControl
             return;
         }
         if (_mode == 0 && tex.HasAlpha)
-            _coverageText.Text = $"透明像素（A < 0.04，渲染时会被丢弃）：{_transparentFraction * 100:0.0}%";
+            _coverageText.Text = roles.Contains("基础色")
+                ? $"透明像素（A < 0.04，渲染时会被丢弃）：{_transparentFraction * 100:0.0}%"
+                : $"A 通道低于 0.04 的像素：{_transparentFraction * 100:0.0}%";
         else if (_mode == 4)
-            _coverageText.Text = $"低于 0.04（渲染丢弃阈值）的像素：{_transparentFraction * 100:0.0}%";
+            _coverageText.Text = roles.Contains("基础色")
+                ? $"低于 0.04（镂空阈值，渲染时被丢弃）的像素：{_transparentFraction * 100:0.0}%"
+                : $"A 通道低于 0.04 的像素：{_transparentFraction * 100:0.0}%";
         else
             _coverageText.Text = $"统计来自最高级 Mip（{tex.Width}×{tex.Height}，0–255）。";
     }

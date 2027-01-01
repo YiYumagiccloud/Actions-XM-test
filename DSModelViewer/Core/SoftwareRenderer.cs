@@ -621,8 +621,14 @@ public sealed class SceneRenderer
         {
             if (ctx.UseTextures && mat.Normal != null)
             {
-                mat.Normal.Sample(tri.Lod2, uv.X, uv.Y, out float nr, out float ng, out float nb, out _);
-                ob = (byte)(Math.Clamp(nb, 0f, 1f) * 255f + 0.5f);
+                // 法线贴图：R/G 是切线空间 X/Y，B 是光泽度而非 Z，因此用 RG 重建 Z 再显示
+                mat.Normal.Sample(tri.Lod2, uv.X, uv.Y, out float nr, out float ng, out _, out _);
+                float nx = nr * 2f - 1f;
+                float ny = ng * 2f - 1f;
+                float nz2 = 1f - nx * nx - ny * ny;
+                float nz = nz2 > 0f ? MathF.Sqrt(nz2) : 0f;
+                float nbNorm = nz * 0.5f + 0.5f;
+                ob = (byte)(Math.Clamp(nbNorm, 0f, 1f) * 255f + 0.5f);
                 og = (byte)(Math.Clamp(ng, 0f, 1f) * 255f + 0.5f);
                 or = (byte)(Math.Clamp(nr, 0f, 1f) * 255f + 0.5f);
             }
@@ -659,7 +665,13 @@ public sealed class SceneRenderer
 
         if (band == 3)
         {
+            // 光泽度：存在法线贴图时取 _n.B（DS3 把 gloss = 1 - 粗糙度 打包在法线贴图蓝通道）
             float gloss = 1f - Math.Clamp(mat.Roughness, 0.06f, 1f);
+            if (ctx.UseTextures && mat.Normal != null)
+            {
+                mat.Normal.Sample(tri.Lod2, uv.X, uv.Y, out _, out _, out float nb, out _);
+                gloss = nb;
+            }
             byte g = (byte)(Math.Clamp(gloss, 0f, 1f) * 255f + 0.5f);
             ob = og = or = g;
             return true;
@@ -686,23 +698,30 @@ public sealed class SceneRenderer
         N /= nlen;
         if (tri.FlipNormal) N = -N;
 
-        if (ctx.UseTextures && mat.Normal != null && tri.HasTangent)
+        // 光泽度回退值：法线贴图不可用时的材质近似
+        float gloss = 1f - Math.Clamp(mat.Roughness, 0.06f, 1f);
+        if (ctx.UseTextures && mat.Normal != null)
         {
-            Vector3 t = new(tangentIn.X, tangentIn.Y, tangentIn.Z);
-            t -= N * Vector3.Dot(N, t);
-            if (t.LengthSquared() > 1e-8f)
+            mat.Normal.Sample(tri.Lod2, uv.X, uv.Y, out float nr, out float ng, out float nb, out _);
+            // DS3：法线贴图蓝通道存放光泽度（1 - 粗糙度），不是法线 Z
+            gloss = nb;
+            if (tri.HasTangent)
             {
-                t = Vector3.Normalize(t);
-                float handed = tangentIn.W < 0 ? -1f : 1f;
-                Vector3 b = Vector3.Cross(N, t) * handed;
-                mat.Normal.Sample(tri.Lod2, uv.X, uv.Y, out float nr, out float ng, out _, out _);
-                float nx = nr * 2f - 1f;
-                float ny = ng * 2f - 1f;
-                float nz2 = 1f - nx * nx - ny * ny;
-                float nz = nz2 > 0f ? MathF.Sqrt(nz2) : 0f;
-                N = t * nx + b * ny + N * nz;
-                float l = N.Length();
-                if (l > 1e-6f) N /= l; else N = normalIn;
+                Vector3 t = new(tangentIn.X, tangentIn.Y, tangentIn.Z);
+                t -= N * Vector3.Dot(N, t);
+                if (t.LengthSquared() > 1e-8f)
+                {
+                    t = Vector3.Normalize(t);
+                    float handed = tangentIn.W < 0 ? -1f : 1f;
+                    Vector3 b = Vector3.Cross(N, t) * handed;
+                    float nx = nr * 2f - 1f;
+                    float ny = ng * 2f - 1f;
+                    float nz2 = 1f - nx * nx - ny * ny;
+                    float nz = nz2 > 0f ? MathF.Sqrt(nz2) : 0f;
+                    N = t * nx + b * ny + N * nz;
+                    float l = N.Length();
+                    if (l > 1e-6f) N /= l; else N = normalIn;
+                }
             }
         }
 
@@ -727,7 +746,7 @@ public sealed class SceneRenderer
         metallic = Math.Clamp(metallic, 0f, 1f);
         if (metallic > 0.5f)
             albedo = Vector3.Min(albedo * 1.18f + new Vector3(0.015f), Vector3.One);
-        float rough = Math.Clamp(mat.Roughness, 0.06f, 1f);
+        float rough = Math.Clamp(1f - gloss, 0.06f, 1f);
 
         Vector3 V = ctx.CamPos - P;
         float vlen = V.Length();
