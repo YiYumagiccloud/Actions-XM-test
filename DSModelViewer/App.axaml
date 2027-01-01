@@ -119,6 +119,10 @@
       <Setter Property="Padding" Value="10,2"/>
       <Setter Property="FontSize" Value="12"/>
       <Setter Property="FontWeight" Value="Medium"/>
+      <Setter Property="HorizontalAlignment" Value="Stretch"/>
+      <Setter Property="VerticalAlignment" Value="Stretch"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
     </Style>
     <Style Selector="ToggleButton.segment:pointerover /template/ ContentPresenter">
       <Setter Property="Background" Value="#242930"/>

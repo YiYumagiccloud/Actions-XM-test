@@ -18,6 +18,10 @@ public sealed class ModelViewControl : Panel
 {
     public event Action<RenderOutput>? RenderCompleted;
     public event Action<Exception>? RenderFailed;
+    /// <summary>分解视图下点击了某个条带（0..4 材质通道，5 原始渲染）。</summary>
+    public event Action<int>? BreakdownBandClicked;
+    /// <summary>分解视图下鼠标悬停的条带序号，移出后为 -1。</summary>
+    public event Action<int>? BreakdownBandHovered;
 
     private readonly OrbitCamera _camera = new();
     private readonly RenderSettings _settings = new();
@@ -44,6 +48,9 @@ public sealed class ModelViewControl : Panel
     private bool _dragPan;
     private Point _lastPointer;
     private Size _lastArrangedSize;
+    private int _hoverBand = -1;
+    private static readonly Cursor HandCursor = new(StandardCursorType.Hand);
+    private static readonly Cursor ArrowCursor = Cursor.Default;
 
     public ModelViewControl()
     {
@@ -94,6 +101,15 @@ public sealed class ModelViewControl : Panel
                 ResetCamera();
                 e.Handled = true;
             }
+        };
+
+        Tapped += (_, e) =>
+        {
+            if (_scene == null || !_settings.Breakdown || _settings.BreakdownFocus >= 0) return;
+            var pos = e.GetPosition(this);
+            if (pos.X < 0 || pos.Y < 0 || pos.X > Bounds.Width || pos.Y > Bounds.Height) return;
+            BreakdownBandClicked?.Invoke(BandAtPoint(pos));
+            e.Handled = true;
         };
     }
 
@@ -153,12 +169,39 @@ public sealed class ModelViewControl : Panel
         RequestRender(false);
     }
 
-    /// <summary>切换材质分解视图（斜切条带：法线 / 反照率 / 反射率 / 光泽 / 拓扑）。</summary>
+    /// <summary>切换材质分解视图（斜切条带：法线 / 反照率 / 反射率 / 光泽 / 拓扑 / 原始渲染）。</summary>
     public void SetBreakdown(bool enabled)
     {
         if (_settings.Breakdown == enabled) return;
         _settings.Breakdown = enabled;
+        if (!enabled) _settings.BreakdownFocus = -1;
+        UpdateCursor();
         RequestRender(false);
+    }
+
+    /// <summary>分解视图下全屏查看某个通道（0..4）；-1 回到斜切条带。</summary>
+    public void SetBreakdownFocus(int band)
+    {
+        band = Math.Clamp(band, -1, BreakdownLayout.MaterialBandCount - 1);
+        if (_settings.BreakdownFocus == band) return;
+        _settings.BreakdownFocus = band;
+        UpdateCursor();
+        RequestRender(false);
+    }
+
+    /// <summary>当前视口位置对应的条带序号（斜切分条带模式）。</summary>
+    public int BandAtPoint(Point p)
+    {
+        double w = Math.Max(1, Bounds.Width), h = Math.Max(1, Bounds.Height);
+        float u = (float)Math.Clamp(p.X / w, 0.0, 0.9999);
+        float v = (float)Math.Clamp(p.Y / h, 0.0, 0.9999);
+        return BreakdownLayout.BandAt(u, v);
+    }
+
+    private void UpdateCursor()
+    {
+        bool clickable = _settings.Breakdown && _settings.BreakdownFocus < 0;
+        Cursor = clickable ? HandCursor : ArrowCursor;
     }
 
     public void ResetCamera()
@@ -222,6 +265,7 @@ public sealed class ModelViewControl : Panel
         Wireframe = _settings.Wireframe,
         Exposure = _settings.Exposure,
         Breakdown = _settings.Breakdown,
+        BreakdownFocus = _settings.BreakdownFocus,
     };
 
     // ================= GPU 路径回调 =================
@@ -411,7 +455,12 @@ public sealed class ModelViewControl : Panel
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
-        if (!_dragging || _scene == null) return;
+        if (_scene == null) return;
+        if (!_dragging)
+        {
+            UpdateHover(e.GetPosition(this));
+            return;
+        }
         var pos = e.GetPosition(this);
         double dx = pos.X - _lastPointer.X;
         double dy = pos.Y - _lastPointer.Y;
@@ -444,6 +493,25 @@ public sealed class ModelViewControl : Panel
             _dragging = false;
             RequestRender(false);
         }
+    }
+
+    private void UpdateHover(Point pos)
+    {
+        int band = -1;
+        if (_settings.Breakdown && _settings.BreakdownFocus < 0 &&
+            pos.X >= 0 && pos.Y >= 0 && pos.X <= Bounds.Width && pos.Y <= Bounds.Height)
+            band = BandAtPoint(pos);
+        if (band == _hoverBand) return;
+        _hoverBand = band;
+        BreakdownBandHovered?.Invoke(band);
+    }
+
+    protected override void OnPointerExited(PointerEventArgs e)
+    {
+        base.OnPointerExited(e);
+        if (_hoverBand == -1) return;
+        _hoverBand = -1;
+        BreakdownBandHovered?.Invoke(-1);
     }
 
     protected override void OnPointerWheelChanged(PointerWheelEventArgs e)

@@ -10,8 +10,10 @@ public sealed class RenderSettings
     public bool UseTextures = true;
     public bool Wireframe = false;
     public float Exposure = 1.55f;
-    /// <summary>材质分解视图：沿斜线分条带显示 法线 / 反照率 / 反射率 / 光泽 / 拓扑。</summary>
+    /// <summary>材质分解视图：沿斜线分条带显示 法线 / 反照率 / 反射率 / 光泽 / 拓扑 / 原始渲染。</summary>
     public bool Breakdown = false;
+    /// <summary>分解视图下的全屏通道：-1 为斜切分条带；0..4 为 法线 / 反照率 / 反射率 / 光泽 / 拓扑。</summary>
+    public int BreakdownFocus = -1;
 }
 
 public sealed class RenderOutput
@@ -80,6 +82,13 @@ public sealed class SceneRenderer
         public float Exposure;
         public bool UseTextures;
         public bool Breakdown;
+        public int BreakdownFocus;
+
+        /// <summary>该像素所属的条带（全屏通道时固定为 BreakdownFocus）。</summary>
+        public int BandAtPixel(int px, int py, int width, int height)
+            => BreakdownFocus >= 0 && BreakdownFocus < BreakdownLayout.MaterialBandCount
+                ? BreakdownFocus
+                : BreakdownLayout.BandAt((px + 0.5f) / width, (py + 0.5f) / height);
     }
 
     // 预计算 sRGB -> 线性 查找表
@@ -208,8 +217,9 @@ public sealed class SceneRenderer
         // 4) 线框边线（深度填充后绘制，实现消隐）
         if (settings.Breakdown)
         {
+            // 分解视图：只在「拓扑」条带（或全屏拓扑通道）内绘制深色细线框
             foreach (var e in _edges)
-                DrawScreenLine(bgra, _gDepth, width, height, e.A, e.B, 150, 235, 175, 0.85f, 1.0f, 0.006f, true, topoOnly: true);
+                DrawScreenLine(bgra, _gDepth, width, height, e.A, e.B, 20, 22, 26, 0.92f, 1.0f, 0.006f, true, topoOnly: true, topoFocus: ctx.BreakdownFocus);
         }
         else if (settings.Wireframe)
         {
@@ -245,6 +255,7 @@ public sealed class SceneRenderer
             Exposure = settings.Exposure,
             UseTextures = settings.UseTextures,
             Breakdown = settings.Breakdown,
+            BreakdownFocus = settings.BreakdownFocus,
         };
     }
 
@@ -555,7 +566,7 @@ public sealed class SceneRenderer
                 Vector2 uv = c0 * a.UV + c1 * b.UV + c2 * c.UV;
 
                 byte ob, og, or;
-                if (ctx.Breakdown)
+                if (ctx.Breakdown && ctx.BandAtPixel(px, py, _width, _height) != BreakdownLayout.FinalBand)
                 {
                     if (!ShadeBreakdownPixel(ctx, tri, mat, N, T, uv, px, py, _width, _height, out ob, out og, out or))
                         continue;
@@ -584,9 +595,7 @@ public sealed class SceneRenderer
         out byte ob, out byte og, out byte or)
     {
         ob = og = or = 0;
-        float u = (px + 0.5f) / width;
-        float v = (py + 0.5f) / height;
-        int band = BreakdownLayout.BandAt(u, v);
+        int band = ctx.BandAtPixel(px, py, width, height);
 
         Vector3 N = normalIn;
         float nlen = N.Length();
@@ -656,8 +665,14 @@ public sealed class SceneRenderer
             return true;
         }
 
-        // 拓扑条带：深色底，边线由随后绘制的亮色线框叠加（与线框模式一致）
-        ob = 32; og = 28; or = 24;
+        // 拓扑通道：灰色实体表面（柔和半兰伯特明暗，和 GPU 着色器一致），深色边线由随后绘制的线框叠加
+        Vector3 formLight = Vector3.Normalize(new Vector3(0.25f, 0.80f, -0.45f));
+        float sh = 0.5f + 0.5f * Vector3.Dot(N, formLight);
+        float grey = 0.37f + 0.35f * Math.Clamp(sh, 0f, 1f);
+        byte gb = (byte)(grey * 255f + 0.5f);
+        ob = (byte)((grey - 0.02f) * 255f + 0.5f);
+        og = gb;
+        or = (byte)(Math.Min(1f, grey + 0.01f) * 255f + 0.5f);
         return true;
     }
 
@@ -918,7 +933,7 @@ public sealed class SceneRenderer
     }
 
     private static void DrawScreenLine(byte[] bgra, float[] depthBuf, int W, int H, in ScreenVert a, in ScreenVert b,
-        byte r, byte g, byte bl, float alpha, float width, float depthBias, bool depthTest, bool topoOnly = false)
+        byte r, byte g, byte bl, float alpha, float width, float depthBias, bool depthTest, bool topoOnly = false, int topoFocus = -1)
     {
         float dx = b.X - a.X, dy = b.Y - a.Y;
         float len = MathF.Sqrt(dx * dx + dy * dy);
@@ -945,7 +960,7 @@ public sealed class SceneRenderer
                 int px = (int)MathF.Round(x + nx * k - 0.5f);
                 int py = (int)MathF.Round(y + ny * k - 0.5f);
                 if (px < 0 || py < 0 || px >= W || py >= H) continue;
-                if (topoOnly && BreakdownLayout.BandAt((px + 0.5f) / W, (py + 0.5f) / H) != BreakdownLayout.BandCount - 1) continue;
+                if (topoOnly && BreakdownLayout.BandAt((px + 0.5f) / W, (py + 0.5f) / H, topoFocus) != BreakdownLayout.TopologyBand) continue;
                 int di = py * W + px;
                 if (depthTest && z - depthBias > depthBuf[di]) continue;
                 int ci = di * 4;

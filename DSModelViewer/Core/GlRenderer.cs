@@ -119,14 +119,14 @@ public sealed class GlRenderer : IDisposable
                      "uSkyAmb", "uGroundAmb", "uBaseColor", "uMetallicFactor", "uRoughness", "uCrystal",
                      "uUseTextures", "uHasAlbedo", "uHasNormal", "uHasMetal", "uHasTangent",
                      "uAlbedoTex", "uNormalTex", "uMetalTex", "uForceMode", "uDepthBias",
-                     "uBreakdown", "uViewport", "uSlant",
+                     "uBreakdown", "uFocus", "uViewport", "uSlant",
                  })
             _uScene[n] = GL.GetUniformLocation(_sceneProg, n);
 
         foreach (string n in new[] { "uViewProj", "uCamPos", "uTarget", "uExtent" })
             _uGrid[n] = GL.GetUniformLocation(_gridProg, n);
 
-        foreach (string n in new[] { "uSceneTex", "uExposure", "uRes", "uBreakdown" })
+        foreach (string n in new[] { "uSceneTex", "uExposure", "uRes", "uBreakdown", "uFocus", "uSlant" })
             _uTonemap[n] = GL.GetUniformLocation(_tonemapProg, n);
 
         _uLine["uViewProj"] = GL.GetUniformLocation(_lineProg, "uViewProj");
@@ -356,7 +356,11 @@ public sealed class GlRenderer : IDisposable
         GL.Uniform1(_uScene["uDepthBias"], 0f);
         GL.Uniform1(_uScene["uForceMode"], 0);
         bool breakdown = settings.Breakdown;
+        int focus = breakdown
+            ? Math.Clamp(settings.BreakdownFocus, -1, BreakdownLayout.MaterialBandCount - 1)
+            : -1;
         GL.Uniform1(_uScene["uBreakdown"], breakdown ? 1 : 0);
+        GL.Uniform1(_uScene["uFocus"], focus);
         GL.Uniform2(_uScene["uViewport"], (float)width, (float)height);
         GL.Uniform1(_uScene["uSlant"], BreakdownLayout.Slant);
 
@@ -488,6 +492,8 @@ public sealed class GlRenderer : IDisposable
         GL.Uniform1(_uTonemap["uExposure"], settings.Exposure);
         GL.Uniform2(_uTonemap["uRes"], (float)width, (float)height);
         GL.Uniform1(_uTonemap["uBreakdown"], breakdown ? 1 : 0);
+        GL.Uniform1(_uTonemap["uFocus"], focus);
+        GL.Uniform1(_uTonemap["uSlant"], BreakdownLayout.Slant);
         GL.BindVertexArray(_emptyVao);
         GL.DrawArrays(PrimitiveType.Triangles, 0, 3);
         GL.BindVertexArray(0);
@@ -927,15 +933,18 @@ uniform int uUseTextures;
 uniform int uHasAlbedo, uHasNormal, uHasMetal, uHasTangent;
 uniform int uForceMode;
 uniform int uBreakdown;
+uniform int uFocus;
 uniform vec2 uViewport;
 uniform float uSlant;
 uniform sampler2D uAlbedoTex, uNormalTex, uMetalTex;
 
+// uFocus >= 0: fullscreen single material channel; -1: slanted strips (0..4 channels, 5 = final render)
 int breakdownBand() {
+    if (uFocus >= 0) return uFocus;
     vec2 sc = gl_FragCoord.xy / uViewport;
     float v = 1.0 - sc.y;
     float t = sc.x - (v - 0.5) * uSlant;
-    return clamp(int(floor(t * 5.0)), 0, 4);
+    return clamp(int(floor(t * 6.0)), 0, 5);
 }
 
 void addLight(vec3 N, vec3 V, float ndv, vec3 f0, vec3 diffuseAlbedo, vec3 L, vec3 lightCol, inout vec3 color) {
@@ -992,9 +1001,9 @@ void main() {
     }
     if (uForceMode == 2) {
         if (uBreakdown == 1) {
-            // breakdown view: wire lines are only shown inside the topology band
+            // breakdown view: wire lines are only shown inside the topology channel (index 4)
             if (breakdownBand() != 4) discard;
-            outColor = vec4(pow(vec3(0.588, 0.922, 0.686), vec3(2.2)), 0.85);
+            outColor = vec4(pow(vec3(20.0, 22.0, 26.0) / 255.0, vec3(2.2)), 0.92);
             return;
         }
         // pre-compensated for exposure/tonemap so wire edges land near sRGB(150,235,175)
@@ -1047,16 +1056,23 @@ void main() {
     float rough = clamp(uRoughness, 0.06, 1.0);
 
     if (uBreakdown == 1) {
-        // material breakdown: unlit channel swatches, pre-encoded for the tonemap bypass
         int band = breakdownBand();
-        vec3 c;
-        if (band == 0) c = normalRaw;
-        else if (band == 1) c = pow(max(albedo, vec3(0.0)), vec3(1.0 / 2.2));
-        else if (band == 2) c = vec3(metallic);
-        else if (band == 3) c = vec3(1.0 - rough);
-        else c = vec3(24.0 / 255.0, 28.0 / 255.0, 32.0 / 255.0);
-        outColor = vec4(pow(clamp(c, 0.0, 1.0), vec3(2.2)), 1.0);
-        return;
+        if (band < 5) {
+            // unlit channel swatches, pre-encoded for the tonemap bypass
+            vec3 c;
+            if (band == 0) c = normalRaw;
+            else if (band == 1) c = pow(max(albedo, vec3(0.0)), vec3(1.0 / 2.2));
+            else if (band == 2) c = vec3(metallic);
+            else if (band == 3) c = vec3(1.0 - rough);
+            else {
+                // topology: light grey surface with soft half-lambert form shading; dark edges come from the wire pass
+                float sh = 0.5 + 0.5 * dot(N, normalize(vec3(0.25, 0.80, -0.45)));
+                c = mix(vec3(0.37, 0.38, 0.40), vec3(0.72, 0.73, 0.75), clamp(sh, 0.0, 1.0));
+            }
+            outColor = vec4(pow(clamp(c, 0.0, 1.0), vec3(2.2)), 1.0);
+            return;
+        }
+        // band 5 is the original shaded render: continue with the normal PBR path below
     }
 
     if (metallic > 0.5) albedo = min(albedo * 1.18 + vec3(0.015), vec3(1.0));
@@ -1160,6 +1176,15 @@ uniform sampler2D uSceneTex;
 uniform float uExposure;
 uniform vec2 uRes;
 uniform int uBreakdown;
+uniform int uFocus;
+uniform float uSlant;
+
+int breakdownBand() {
+    if (uFocus >= 0) return uFocus;
+    float v = 1.0 - vUV.y;
+    float t = vUV.x - (v - 0.5) * uSlant;
+    return clamp(int(floor(t * 6.0)), 0, 5);
+}
 
 float acesChannel(float v) {
     if (v < 0.0) v = 0.0;
@@ -1171,7 +1196,7 @@ void main() {
     float a = clamp(s.a, 0.0, 1.0);
     vec3 lin = s.rgb / max(a, 1e-4);
     vec3 disp;
-    if (uBreakdown == 1) {
+    if (uBreakdown == 1 && (uFocus >= 0 || breakdownBand() < 5)) {
         // breakdown channels bypass exposure / ACES and are displayed as authored sRGB
         disp = pow(clamp(lin, 0.0, 1.0), vec3(1.0 / 2.2));
     } else {

@@ -19,7 +19,7 @@ namespace DSModelViewer.Ui;
 public partial class MainWindow : Window
 {
     private ModelViewControl _view = null!;
-    private Button _openButton = null!, _addButton = null!, _resetButton = null!, _shotButton = null!;
+    private Button _openButton = null!, _addButton = null!, _resetButton = null!;
     private ToggleButton _wireToggle = null!, _gridToggle = null!, _texToggle = null!;
     private ToggleButton _breakdownButton = null!;
     private BreakdownOverlay _breakdownOverlay = null!;
@@ -42,6 +42,7 @@ public partial class MainWindow : Window
     private readonly List<string> _startupFiles = new();
     private bool _busy;
     private bool _ready;
+    private int _breakdownFocus = -1;
 
     private static readonly IBrush PrimaryTextBrush = new SolidColorBrush(Color.Parse("#E8ECF1"));
     private static readonly IBrush SecondaryTextBrush = new SolidColorBrush(Color.Parse("#9AA6B4"));
@@ -67,6 +68,8 @@ public partial class MainWindow : Window
 
         _view.RenderCompleted += OnRenderCompleted;
         _view.RenderFailed += OnRenderFailed;
+        _view.BreakdownBandClicked += OnBreakdownBandClicked;
+        _view.BreakdownBandHovered += OnBreakdownBandHovered;
         _viewer.Closed += OnViewerClosed;
 
         Opened += OnWindowOpened;
@@ -82,7 +85,6 @@ public partial class MainWindow : Window
         _openButton = C<Button>("OpenButton");
         _addButton = C<Button>("AddButton");
         _resetButton = C<Button>("ResetButton");
-        _shotButton = C<Button>("ShotButton");
         _wireToggle = C<ToggleButton>("WireToggle");
         _gridToggle = C<ToggleButton>("GridToggle");
         _texToggle = C<ToggleButton>("TexToggle");
@@ -273,7 +275,6 @@ public partial class MainWindow : Window
         _openButton.IsEnabled = enabled;
         _addButton.IsEnabled = enabled;
         _resetButton.IsEnabled = enabled;
-        _shotButton.IsEnabled = enabled;
         _wireToggle.IsEnabled = enabled;
         _gridToggle.IsEnabled = enabled;
         _texToggle.IsEnabled = enabled;
@@ -672,60 +673,74 @@ public partial class MainWindow : Window
         ApplyBreakdownState(_breakdownButton.IsChecked == true);
     }
 
-    /// <summary>切换材质分解视图：视口斜切分条带显示各材质通道，同时显示/隐藏叠加标签与 HUD。</summary>
+    /// <summary>
+    /// 切换材质分解视图：视口沿斜线切成 法线 / 反照率 / 反射率 / 光泽 / 拓扑 / 原始渲染 六条带；
+    /// 进入后点击任意材质条带可全屏查看该通道，点击「原始渲染」条带则直接回到普通视图。
+    /// </summary>
     private void ApplyBreakdownState(bool on, bool updateStatus = true)
     {
-        _view.SetBreakdown(on);
         bool active = on && _scene != null;
+        _breakdownFocus = -1;
+        _view.SetBreakdown(active);
+        _view.SetBreakdownFocus(-1);
         _breakdownOverlay.IsVisible = active;
         if (_scene != null)
         {
             _viewHud.IsVisible = !active;
             _viewHint.IsVisible = !active;
         }
+        UpdateBreakdownOverlay();
         if (!updateStatus) return;
         if (active)
-            StatusTextSafe("材质分解视图：法线 / 反照率 / 反射率 / 光泽 / 拓扑 · 再次点击按钮或按 B 返回");
+            StatusTextSafe("材质分解视图：点击任意条带放大查看该通道 · 点击「原始渲染」条带或再按 B 返回正常渲染");
         else if (_scene != null)
             StatusTextSafe($"已加载 {_scene.Parts.Count} 个部件 · {_scene.TotalTriangles:N0} 三角面 · {_scene.TotalVertices:N0} 顶点 · {_scene.TextureCount} 张贴图");
     }
 
-    private async void OnScreenshotClicked(object? sender, RoutedEventArgs e)
+    private void UpdateBreakdownOverlay()
     {
-        if (_scene == null)
+        _breakdownOverlay.SetState(_breakdownFocus,
+            _scene?.TotalTriangles ?? 0, _scene?.TotalVertices ?? 0);
+        if (_breakdownFocus >= 0)
+            _breakdownOverlay.SetHover(-1);
+    }
+
+    private void OnBreakdownBandHovered(int band)
+    {
+        if (_breakdownFocus >= 0 || _breakdownButton.IsChecked != true) return;
+        _breakdownOverlay.SetHover(band);
+    }
+
+    private void OnBreakdownBandClicked(int band)
+    {
+        if (_scene == null || _breakdownButton.IsChecked != true || _breakdownFocus >= 0) return;
+        if (band >= BreakdownLayout.FinalBand || band < 0)
         {
-            StatusTextSafe("请先打开模型，再保存截图");
+            // 点到「原始渲染」条带：直接回到普通视图
+            _breakdownButton.IsChecked = false;
+            StatusTextSafe("已返回正常渲染");
             return;
         }
-        try
-        {
-            var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
-            {
-                Title = "保存截图",
-                SuggestedFileName = $"ds_preview_{DateTime.Now:yyyyMMdd_HHmmss}.png",
-                DefaultExtension = "png",
-                FileTypeChoices = new[]
-                {
-                    new FilePickerFileType("PNG 图片") { Patterns = new[] { "*.png" } },
-                },
-            });
-            if (file == null) return;
-            var cap = await _view.CaptureAsync();
-            if (cap == null)
-            {
-                StatusTextSafe("当前视口尚未就绪，无法截图");
-                return;
-            }
-            await using (var stream = await file.OpenWriteAsync())
-            {
-                PngWriter.WriteBgra(stream, cap.Value.Width, cap.Value.Height, cap.Value.Bgra);
-            }
-            StatusTextSafe($"截图已保存：{file.Name}（{cap.Value.Width}×{cap.Value.Height}）");
-        }
-        catch (Exception ex)
-        {
-            await MessageDialog.ShowAsync(this, "保存截图失败", ex.Message);
-        }
+        EnterBreakdownFocus(band);
+    }
+
+    private void EnterBreakdownFocus(int band)
+    {
+        if (_scene == null) return;
+        _breakdownFocus = band;
+        _view.SetBreakdownFocus(band);
+        UpdateBreakdownOverlay();
+        var ch = BreakdownLayout.Channels[band];
+        StatusTextSafe($"材质分解 · 正在全屏查看「{ch.Name}」通道 · 点击右上角按钮或按 B 返回正常渲染，Esc 回到分解条带");
+    }
+
+    private void BackToBreakdownSplit()
+    {
+        if (_breakdownFocus < 0) return;
+        _breakdownFocus = -1;
+        _view.SetBreakdownFocus(-1);
+        UpdateBreakdownOverlay();
+        StatusTextSafe("材质分解视图：点击任意条带放大查看该通道 · 点击「原始渲染」条带或再按 B 返回正常渲染");
     }
 
     private async void OnHelpClicked(object? sender, RoutedEventArgs e)
@@ -741,7 +756,7 @@ public partial class MainWindow : Window
             "一次拖入 AM（手臂）、BD（身体）、HD（头部）、LG（腿部）等多个 .partsbnd.dcx，程序会按同一套角色坐标自动拼合渲染；也可以用「添加部件」分批加入。\n\n" +
             "【界面说明】\n" +
             "· 视口左上角实时显示部件、顶点、三角形与贴图数量\n" +
-            "· 视口右上角的圆角按钮（三条斜线图标）用于切换「材质分解视图」：把模型沿斜线分成 5 个条带，依次以 法线 / 反照率 / 反射率 / 光泽 / 拓扑（线框）渲染，便于和游戏原版一样对比各张贴图的作用\n" +
+            "· 视口右上角的圆角按钮（三条斜线图标）用于切换「材质分解视图」：模型沿斜线分成 6 个条带，依次以 法线 / 反照率 / 反射率 / 光泽 / 拓扑（灰色表面 + 深色线框）/ 原始渲染 显示；点击任意材质条带可全屏查看该通道，点击最后一个「原始渲染」条带（或再按 B）直接回到普通视图，全屏查看时按 Esc 回到斜切条带\n" +
             "· 右侧「贴图」页列出全部贴图及用途，点击任意贴图可打开查看器：大图缩放平移，R / G / B / A 分通道查看，并显示通道用途、像素统计与引用材质\n" +
             "· 右侧「部件」页可单独隐藏或显示某个部件\n" +
             "· 查看器快捷键：1–5 切换通道，← → 切换贴图，Esc 返回\n" +
@@ -832,6 +847,13 @@ public partial class MainWindow : Window
                 if (_scene != null)
                 {
                     _breakdownButton.IsChecked = !(_breakdownButton.IsChecked == true);
+                    e.Handled = true;
+                }
+                break;
+            case Key.Escape:
+                if (_breakdownFocus >= 0)
+                {
+                    BackToBreakdownSplit();
                     e.Handled = true;
                 }
                 break;
