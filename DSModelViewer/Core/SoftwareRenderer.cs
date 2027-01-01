@@ -19,6 +19,7 @@ public sealed class RenderOutput
     public byte[] Bgra = Array.Empty<byte>();
     public double Milliseconds;
     public int Triangles;
+    public string Renderer = "CPU 软件光栅化";
 }
 
 /// <summary>基于 CPU 瓦片并行的软件光栅化器（PBR 近似光照 + 法线贴图 + 贴图 mip 采样）。</summary>

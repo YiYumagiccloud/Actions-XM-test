@@ -53,6 +53,9 @@ public sealed class SceneData
 {
     public List<PartData> Parts { get; } = new();
 
+    /// <summary>本次加载中解码出的全部贴图（含未被材质引用的）。</summary>
+    public List<TextureData> AllTextures { get; } = new();
+
     public int TotalTriangles => Parts.Sum(p => p.TriangleCount);
     public int TotalVertices => Parts.Sum(p => p.VertexCount);
     public int VisiblePartCount => Parts.Count(p => p.Visible);

@@ -1,0 +1,85 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="using:DSModelViewer.Ui"
+             x:Class="DSModelViewer.Ui.TextureViewer"
+             IsVisible="False" Background="#0C0E11">
+
+  <Grid RowDefinitions="54,*">
+
+    <!-- ===== 顶部栏 ===== -->
+    <Border Grid.Row="0" Background="#12151A" BorderBrush="#232931" BorderThickness="0,0,0,1">
+      <Grid ColumnDefinitions="Auto,*,Auto" Margin="12,0">
+        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+          <Button x:Name="BackButton" Classes="subtle" Content="← 返回" Click="OnBackClicked"
+                  ToolTip.Tip="关闭贴图查看器（Esc）"/>
+          <Border Width="1" Height="18" Background="#2A313A"/>
+          <TextBlock x:Name="TitleText" FontSize="14" FontWeight="SemiBold" Foreground="#EEF2F6"
+                     VerticalAlignment="Center" MaxWidth="420" TextTrimming="CharacterEllipsis"/>
+          <StackPanel x:Name="RoleChips" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"/>
+        </StackPanel>
+
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+          <TextBlock x:Name="MetaText" FontSize="11" Foreground="#8C98A6" VerticalAlignment="Center"/>
+          <Border Background="#1A1E24" BorderBrush="#262D35" BorderThickness="1" CornerRadius="7" Padding="3">
+            <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+              <Button x:Name="PrevButton" Classes="subtle" Content="‹"
+                      MinHeight="26" Padding="9,1" FontSize="15" ToolTip.Tip="上一张贴图（←）"/>
+              <TextBlock x:Name="IndexText" Text="1 / 1" FontSize="11" Foreground="#9AA6B4"
+                         VerticalAlignment="Center" Margin="6,0" MinWidth="44" TextAlignment="Center"/>
+              <Button x:Name="NextButton" Classes="subtle" Content="›"
+                      MinHeight="26" Padding="9,1" FontSize="15" ToolTip.Tip="下一张贴图（→）"/>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <!-- ===== 主体 ===== -->
+    <Grid Grid.Row="1" ColumnDefinitions="*,312">
+
+      <!-- 图像区域 -->
+      <Border Grid.Column="0" ClipToBounds="True" Background="#0D0F12">
+        <ui:TextureCanvas x:Name="Canvas"/>
+      </Border>
+
+      <!-- 信息面板 -->
+      <Border Grid.Column="1" Background="#14171C" BorderBrush="#232931" BorderThickness="1,0,0,0">
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Margin="14,13,14,16" Spacing="14">
+
+            <StackPanel Spacing="5">
+              <TextBlock Text="贴图用途" FontSize="12" FontWeight="SemiBold" Foreground="#E9EDF2"/>
+              <TextBlock x:Name="RoleDesc" FontSize="11.5" Foreground="#A8B3BF" TextWrapping="Wrap" LineHeight="18"/>
+              <TextBlock x:Name="UsedByText" FontSize="10.5" Foreground="#6E7987" TextWrapping="Wrap" LineHeight="16"/>
+            </StackPanel>
+
+            <StackPanel Spacing="6">
+              <TextBlock Text="通道" FontSize="12" FontWeight="SemiBold" Foreground="#E9EDF2"/>
+              <StackPanel x:Name="ChannelButtons" Spacing="5"/>
+            </StackPanel>
+
+            <Border Background="#191D23" BorderBrush="#262D35" BorderThickness="1" CornerRadius="8" Padding="11,10">
+              <StackPanel Spacing="7">
+                <StackPanel Orientation="Horizontal" Spacing="7">
+                  <Border x:Name="ActiveBadge" CornerRadius="4" Padding="5,1" VerticalAlignment="Center">
+                    <TextBlock x:Name="ActiveBadgeText" Text="RGBA" FontSize="9.5" FontWeight="SemiBold" Foreground="#E6EDF5"/>
+                  </Border>
+                  <TextBlock x:Name="ActiveTitle" Text="合成显示" FontSize="12" FontWeight="SemiBold"
+                             Foreground="#E9EDF2" VerticalAlignment="Center"/>
+                </StackPanel>
+                <TextBlock x:Name="ActiveDesc" Text="" FontSize="11" Foreground="#9BA7B4"
+                           TextWrapping="Wrap" LineHeight="17"/>
+                <Border Height="1" Background="#242A32" Margin="0,2"/>
+                <Grid x:Name="StatsGrid" ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto,Auto,Auto" />
+                <TextBlock x:Name="CoverageText" FontSize="10.5" Foreground="#7C8896" TextWrapping="Wrap"/>
+              </StackPanel>
+            </Border>
+
+            <TextBlock FontSize="10.5" Foreground="#65707D" TextWrapping="Wrap" LineHeight="16"
+                       Text="操作：滚轮缩放，拖动平移，双击在「适应窗口 / 100%」之间切换。快捷键 1–5 切换通道，← → 切换贴图，Esc 返回模型。"/>
+          </StackPanel>
+        </ScrollViewer>
+      </Border>
+    </Grid>
+  </Grid>
+</UserControl>

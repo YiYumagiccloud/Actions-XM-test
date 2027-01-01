@@ -1,5 +1,4 @@
 using System.Numerics;
-using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -11,41 +10,81 @@ using DSModelViewer.Core;
 
 namespace DSModelViewer.Ui;
 
-/// <summary>承载 3D 视口的控件：处理鼠标交互、异步软件渲染与位图显示。</summary>
-public sealed class ModelViewControl : Control
+/// <summary>
+/// 3D 视口控件：统一处理鼠标交互、相机与渲染调度。
+/// 优先使用 OpenGL（<see cref="GlViewport"/>）硬件渲染；GL 不可用时自动回退到 CPU 软件光栅化。
+/// </summary>
+public sealed class ModelViewControl : Panel
 {
     public event Action<RenderOutput>? RenderCompleted;
     public event Action<Exception>? RenderFailed;
 
-    private readonly SceneRenderer _renderer = new();
     private readonly OrbitCamera _camera = new();
     private readonly RenderSettings _settings = new();
+    private readonly GlViewport? _glView;
+    private readonly Image _cpuImage;
 
     private SceneData? _scene;
     private int _sceneVersion;
+    private bool _gpuActive;
+    private bool _switching;
+    private bool _gpuFrameSeen;
+    private DispatcherTimer? _gpuWatchdog;
+
+    // ---------- CPU 回退路径状态 ----------
     private WriteableBitmap? _bitmap;
     private RenderOutput? _lastOutput;
-
     private bool _rendering;
     private bool _pendingRender;
     private bool _usePreviewScale;
+    private DispatcherTimer? _idleTimer;
+
+    // ---------- 交互状态 ----------
     private bool _dragging;
     private bool _dragPan;
     private Point _lastPointer;
     private Size _lastArrangedSize;
-    private DispatcherTimer? _idleTimer;
 
     public ModelViewControl()
     {
         ClipToBounds = true;
         Focusable = true;
+        Background = Brushes.Transparent;
+
+        _cpuImage = new Image
+        {
+            Stretch = Stretch.Fill,
+            IsHitTestVisible = false,
+            IsVisible = false,
+        };
+        Children.Add(_cpuImage);
+
+        if (ViewportHost.ForceSoftware)
+        {
+            _cpuImage.IsVisible = true;
+        }
+        else
+        {
+            _glView = new GlViewport { IsHitTestVisible = false };
+            _glView.FrameRendered += OnGlFrameRendered;
+            _glView.Failed_ += OnGlFailed;
+            Children.Add(_glView);
+            _gpuActive = true;
+        }
 
         _idleTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(230) };
         _idleTimer.Tick += (_, _) =>
         {
             _idleTimer!.Stop();
-            if (!_dragging)
-                RequestRender(false);
+            if (!_dragging) RequestRender(false);
+        };
+
+        _gpuWatchdog = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
+        _gpuWatchdog.Tick += (_, _) =>
+        {
+            _gpuWatchdog!.Stop();
+            if (_gpuActive && !_gpuFrameSeen && _scene != null)
+                SwitchToSoftware(new InvalidOperationException("OpenGL 视口在 4 秒内未输出画面"));
         };
 
         DoubleTapped += (_, e) =>
@@ -59,22 +98,38 @@ public sealed class ModelViewControl : Control
     }
 
     public bool HasScene => _scene != null;
+    public bool IsGpu => _gpuActive;
+    public string BackendLabel => _gpuActive && _glView != null ? _glView.BackendText : "CPU 软件光栅";
 
     public void SetScene(SceneData? scene)
     {
         _scene = scene;
         _sceneVersion++;
         _pendingRender = false;
+
         if (scene == null)
         {
+            if (_glView != null)
+            {
+                _glView.Scene = null;
+                _glView.RequestFrame();
+            }
             _bitmap?.Dispose();
             _bitmap = null;
+            _cpuImage.Source = null;
+            _cpuImage.IsVisible = !_gpuActive;
             _lastOutput = null;
             InvalidateVisual();
             return;
         }
+
         FrameScene();
         RequestRender(false);
+        if (_gpuActive && !_gpuFrameSeen)
+        {
+            _gpuWatchdog?.Stop();
+            _gpuWatchdog?.Start();
+        }
     }
 
     public void SetWireframe(bool enabled)
@@ -116,6 +171,16 @@ public sealed class ModelViewControl : Control
     public void RequestRender(bool interactive)
     {
         if (_scene == null) return;
+
+        if (_gpuActive && _glView != null)
+        {
+            _glView.Scene = _scene;
+            _glView.Camera = SnapshotCamera();
+            _glView.Settings = SnapshotSettings();
+            _glView.RequestFrame();
+            return;
+        }
+
         if (interactive)
         {
             _usePreviewScale = true;
@@ -150,6 +215,52 @@ public sealed class ModelViewControl : Control
         Exposure = _settings.Exposure,
     };
 
+    // ================= GPU 路径回调 =================
+
+    private void OnGlFrameRendered(int w, int h, double ms, string backend)
+    {
+        if (w == 0 && h == 0)
+        {
+            // 初始化完成通知
+            return;
+        }
+        _gpuFrameSeen = true;
+        _gpuWatchdog?.Stop();
+        RenderCompleted?.Invoke(new RenderOutput
+        {
+            Width = w,
+            Height = h,
+            Milliseconds = ms,
+            Triangles = _scene?.TotalTriangles ?? 0,
+            Renderer = backend,
+        });
+    }
+
+    private void OnGlFailed(Exception ex)
+    {
+        if (!_gpuActive) return;
+        SwitchToSoftware(ex);
+    }
+
+    private void SwitchToSoftware(Exception reason)
+    {
+        if (_switching) return;
+        _switching = true;
+        _gpuWatchdog?.Stop();
+        _gpuActive = false;
+        if (_glView != null)
+        {
+            _glView.IsVisible = false;
+            _glView.Scene = null;
+        }
+        _cpuImage.IsVisible = true;
+        _switching = false;
+        RenderFailed?.Invoke(reason);
+        if (_scene != null) RequestRender(false);
+    }
+
+    // ================= CPU 回退路径 =================
+
     private (int Width, int Height) GetPixelSize(double scale, int maxDim = 2000)
     {
         double rs = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1.0;
@@ -166,7 +277,7 @@ public sealed class ModelViewControl : Control
         _rendering = true;
         try
         {
-            while (_pendingRender && _scene != null)
+            while (_pendingRender && _scene != null && !_gpuActive)
             {
                 _pendingRender = false;
                 bool preview = _usePreviewScale;
@@ -180,7 +291,7 @@ public sealed class ModelViewControl : Control
                 RenderOutput output;
                 try
                 {
-                    output = await Task.Run(() => _renderer.Render(scene, cam, w, h, settings));
+                    output = await Task.Run(() => new SceneRenderer().Render(scene, cam, w, h, settings));
                 }
                 catch (Exception ex)
                 {
@@ -188,7 +299,7 @@ public sealed class ModelViewControl : Control
                     break;
                 }
 
-                if (version != _sceneVersion || _scene == null)
+                if (version != _sceneVersion || _scene == null || _gpuActive)
                     continue;
 
                 UpdateBitmap(output);
@@ -198,7 +309,7 @@ public sealed class ModelViewControl : Control
         finally
         {
             _rendering = false;
-            if (_pendingRender && _scene != null)
+            if (_pendingRender && _scene != null && !_gpuActive)
                 _ = RenderLoopAsync();
         }
     }
@@ -211,47 +322,39 @@ public sealed class ModelViewControl : Control
         {
             int rowBytes = output.Width * 4;
             for (int y = 0; y < output.Height; y++)
-                Marshal.Copy(output.Bgra, y * rowBytes, fb.Address + y * fb.RowBytes, rowBytes);
+                System.Runtime.InteropServices.Marshal.Copy(output.Bgra, y * rowBytes, fb.Address + y * fb.RowBytes, rowBytes);
         }
+        _cpuImage.Source = bmp;
         _bitmap?.Dispose();
         _bitmap = bmp;
         _lastOutput = output;
-        InvalidateVisual();
     }
 
-    /// <summary>同步渲染一张当前视角的高分辨率截图（BGRA）。</summary>
-    public (int Width, int Height, byte[] Bgra)? CaptureRender()
+    // ================= 截图 =================
+
+    /// <summary>渲染一张当前视角的高分辨率截图（BGRA）。</summary>
+    public async Task<(int Width, int Height, byte[] Bgra)?> CaptureAsync()
     {
         if (_scene == null || Bounds.Width < 16 || Bounds.Height < 16) return null;
-        var cam = SnapshotCamera();
-        var settings = SnapshotSettings();
-        var (w, h) = GetPixelSize(1.0, 2400);
-        // 使用独立的渲染器实例，避免与后台预览渲染共享缓冲区
-        var output = new SceneRenderer().Render(_scene, cam, w, h, settings);
-        return (output.Width, output.Height, output.Bgra);
-    }
 
-    public override void Render(DrawingContext context)
-    {
-        var rect = new Rect(Bounds.Size);
-        if (_bitmap != null)
+        if (_gpuActive && _glView != null)
         {
-            context.DrawImage(_bitmap, new Rect(0, 0, _bitmap.PixelSize.Width, _bitmap.PixelSize.Height), rect);
+            var cam = SnapshotCamera();
+            var settings = SnapshotSettings();
+            double rs = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1.0;
+            int w = Math.Clamp((int)Math.Round(Bounds.Width * Math.Min(Math.Max(rs, 1.0), 1.5)), 64, 2400);
+            int h = Math.Clamp((int)Math.Round(Bounds.Height * Math.Min(Math.Max(rs, 1.0), 1.5)), 64, 2400);
+            var result = await _glView.CaptureAsync(_scene, cam, settings, w, h);
+            if (result != null) return result;
+            // GPU 截图失败时退回 CPU 渲染一次
         }
-        else
-        {
-            var brush = new LinearGradientBrush
-            {
-                StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
-                EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
-                GradientStops =
-                {
-                    new GradientStop(Color.Parse("#3B3E44"), 0),
-                    new GradientStop(Color.Parse("#202328"), 1),
-                },
-            };
-            context.FillRectangle(brush, rect);
-        }
+
+        var scene = _scene;
+        var cpuCam = SnapshotCamera();
+        var cpuSettings = SnapshotSettings();
+        var (cw, ch) = GetPixelSize(1.0, 2400);
+        var output = await Task.Run(() => new SceneRenderer().Render(scene, cpuCam, cw, ch, cpuSettings));
+        return (output.Width, output.Height, output.Bgra);
     }
 
     protected override Size ArrangeOverride(Size finalSize)
@@ -265,6 +368,8 @@ public sealed class ModelViewControl : Control
         }
         return result;
     }
+
+    // ================= 输入处理 =================
 
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
@@ -345,6 +450,7 @@ public sealed class ModelViewControl : Control
     {
         base.OnDetachedFromVisualTree(e);
         _idleTimer?.Stop();
+        _gpuWatchdog?.Stop();
         _scene = null;
         _sceneVersion++;
         _pendingRender = false;

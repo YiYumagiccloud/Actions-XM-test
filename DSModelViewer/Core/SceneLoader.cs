@@ -244,6 +244,17 @@ public static class SceneLoader
         if (result.Scene.Parts.Count == 0)
             throw new InvalidDataException("模型文件中没有可显示的网格。");
 
+        // 收集全部已解码贴图，供贴图面板展示
+        var seenTex = new HashSet<TextureData>();
+        foreach (var rt in rawTpfs)
+        {
+            foreach (var kv in rt.Textures)
+            {
+                if (seenTex.Add(kv.Value))
+                    result.Scene.AllTextures.Add(kv.Value);
+            }
+        }
+
         Report(progress, "加载完成", 1.0);
         return result;
     }

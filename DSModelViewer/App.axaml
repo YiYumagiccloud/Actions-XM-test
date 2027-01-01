@@ -11,88 +11,191 @@
     <Color x:Key="SystemAccentColorLight1">#52DE97</Color>
     <Color x:Key="SystemAccentColorLight2">#7BE8AF</Color>
     <Color x:Key="SystemAccentColorLight3">#A5F2C8</Color>
+
+    <!-- ===== 设计令牌（Fluent 深色 + 青绿强调色） ===== -->
+    <SolidColorBrush x:Key="Surface0Brush" Color="#15171B"/>
+    <SolidColorBrush x:Key="Surface1Brush" Color="#1A1D22"/>
+    <SolidColorBrush x:Key="Surface2Brush" Color="#1F2329"/>
+    <SolidColorBrush x:Key="Surface3Brush" Color="#272C34"/>
+    <SolidColorBrush x:Key="StrokeBrush" Color="#252A31"/>
+    <SolidColorBrush x:Key="StrokeStrongBrush" Color="#323943"/>
+    <SolidColorBrush x:Key="TextPrimaryBrush" Color="#E9EDF2"/>
+    <SolidColorBrush x:Key="TextSecondaryBrush" Color="#A2ADBA"/>
+    <SolidColorBrush x:Key="TextTertiaryBrush" Color="#6E7987"/>
+    <SolidColorBrush x:Key="AccentBrush" Color="#2BD17E"/>
+    <SolidColorBrush x:Key="AccentHoverBrush" Color="#34DE8B"/>
+    <SolidColorBrush x:Key="AccentPressedBrush" Color="#23B46B"/>
+    <SolidColorBrush x:Key="AccentSoftBrush" Color="#1B3A2C"/>
+    <SolidColorBrush x:Key="AccentSoftBorderBrush" Color="#2A6B4E"/>
+    <SolidColorBrush x:Key="AccentTextBrush" Color="#C4F3DA"/>
+    <SolidColorBrush x:Key="WarningBrush" Color="#E4B45E"/>
   </Application.Resources>
 
   <Application.Styles>
-    <FluentTheme />
+    <FluentTheme/>
 
     <Style Selector="Window">
       <Setter Property="FontFamily" Value="Microsoft YaHei UI, Microsoft YaHei, Noto Sans CJK SC, Noto Sans SC, PingFang SC, sans-serif"/>
     </Style>
 
+    <!-- ===== 按钮 ===== -->
     <Style Selector="Button, ToggleButton">
-      <Setter Property="Background" Value="#252C35"/>
-      <Setter Property="Foreground" Value="#DCE3EB"/>
-      <Setter Property="BorderBrush" Value="#343D49"/>
+      <Setter Property="Background" Value="#1F2329"/>
+      <Setter Property="Foreground" Value="#E9EDF2"/>
+      <Setter Property="BorderBrush" Value="#2E353E"/>
       <Setter Property="BorderThickness" Value="1"/>
-      <Setter Property="CornerRadius" Value="7"/>
-      <Setter Property="Padding" Value="13,7"/>
-      <Setter Property="FontSize" Value="12.5"/>
+      <Setter Property="CornerRadius" Value="5"/>
+      <Setter Property="Padding" Value="11,3"/>
+      <Setter Property="MinHeight" Value="30"/>
+      <Setter Property="FontSize" Value="12"/>
       <Setter Property="FontWeight" Value="Medium"/>
       <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
       <Setter Property="Cursor" Value="Hand"/>
     </Style>
     <Style Selector="Button:pointerover /template/ ContentPresenter, ToggleButton:pointerover /template/ ContentPresenter">
-      <Setter Property="Background" Value="#2E3742"/>
-      <Setter Property="BorderBrush" Value="#46525F"/>
-      <Setter Property="Foreground" Value="#F2F6FA"/>
+      <Setter Property="Background" Value="#272C34"/>
+      <Setter Property="BorderBrush" Value="#3B434F"/>
+      <Setter Property="Foreground" Value="#F4F7FA"/>
     </Style>
     <Style Selector="Button:pressed /template/ ContentPresenter, ToggleButton:pressed /template/ ContentPresenter">
-      <Setter Property="Background" Value="#1C222A"/>
+      <Setter Property="Background" Value="#191D22"/>
     </Style>
     <Style Selector="Button:disabled /template/ ContentPresenter, ToggleButton:disabled /template/ ContentPresenter">
-      <Setter Property="Opacity" Value="0.45"/>
+      <Setter Property="Opacity" Value="0.42"/>
     </Style>
 
+    <!-- 主按钮 -->
     <Style Selector="Button.accent">
-      <Setter Property="Background" Value="#1E8E5A"/>
+      <Setter Property="Background" Value="#259E63"/>
       <Setter Property="Foreground" Value="#FFFFFF"/>
-      <Setter Property="BorderBrush" Value="#2AA76C"/>
+      <Setter Property="BorderBrush" Value="#2FB473"/>
       <Setter Property="FontWeight" Value="SemiBold"/>
-      <Setter Property="Padding" Value="16,7"/>
+      <Setter Property="Padding" Value="14,3"/>
     </Style>
     <Style Selector="Button.accent:pointerover /template/ ContentPresenter">
-      <Setter Property="Background" Value="#24A268"/>
-      <Setter Property="BorderBrush" Value="#3BC283"/>
+      <Setter Property="Background" Value="#2CB06F"/>
+      <Setter Property="BorderBrush" Value="#45C688"/>
       <Setter Property="Foreground" Value="#FFFFFF"/>
     </Style>
     <Style Selector="Button.accent:pressed /template/ ContentPresenter">
-      <Setter Property="Background" Value="#197A4D"/>
+      <Setter Property="Background" Value="#1D8754"/>
     </Style>
 
+    <!-- 轻量按钮（无色块） -->
+    <Style Selector="Button.subtle, ToggleButton.subtle">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
+    </Style>
+    <Style Selector="Button.subtle:pointerover /template/ ContentPresenter, ToggleButton.subtle:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#242930"/>
+      <Setter Property="BorderBrush" Value="#30363F"/>
+      <Setter Property="Foreground" Value="#F4F7FA"/>
+    </Style>
+    <Style Selector="Button.subtle:pressed /template/ ContentPresenter, ToggleButton.subtle:pressed /template/ ContentPresenter">
+      <Setter Property="Background" Value="#1B1F25"/>
+    </Style>
+
+    <!-- 开关类按钮（选中态） -->
     <Style Selector="ToggleButton:checked /template/ ContentPresenter">
-      <Setter Property="Background" Value="#194434"/>
-      <Setter Property="BorderBrush" Value="#2C8A60"/>
-      <Setter Property="Foreground" Value="#C6F7DD"/>
+      <Setter Property="Background" Value="#1B3A2C"/>
+      <Setter Property="BorderBrush" Value="#2C7A58"/>
+      <Setter Property="Foreground" Value="#C4F3DA"/>
     </Style>
     <Style Selector="ToggleButton:checked:pointerover /template/ ContentPresenter">
-      <Setter Property="Background" Value="#1F5440"/>
-      <Setter Property="BorderBrush" Value="#39A877"/>
-      <Setter Property="Foreground" Value="#DDFBEA"/>
+      <Setter Property="Background" Value="#204434"/>
+      <Setter Property="BorderBrush" Value="#389A70"/>
+      <Setter Property="Foreground" Value="#D8F8E7"/>
     </Style>
 
-    <Style Selector="Button.icon, ToggleButton.icon">
-      <Setter Property="Padding" Value="10,7"/>
+    <!-- 分段页签 -->
+    <Style Selector="ToggleButton.segment">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="Foreground" Value="#96A2AF"/>
+      <Setter Property="CornerRadius" Value="4"/>
+      <Setter Property="MinHeight" Value="26"/>
+      <Setter Property="Padding" Value="10,2"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="FontWeight" Value="Medium"/>
+    </Style>
+    <Style Selector="ToggleButton.segment:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#242930"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="Foreground" Value="#DCE4EC"/>
+    </Style>
+    <Style Selector="ToggleButton.segment:checked /template/ ContentPresenter">
+      <Setter Property="Background" Value="#2D343E"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="Foreground" Value="#FFFFFF"/>
+    </Style>
+    <Style Selector="ToggleButton.segment:checked:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#333B46"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="Foreground" Value="#FFFFFF"/>
     </Style>
 
-    <Style Selector="ProgressBar">
-      <Setter Property="Foreground" Value="#2BD17E"/>
-      <Setter Property="Background" Value="#2A313B"/>
-      <Setter Property="CornerRadius" Value="3"/>
-    </Style>
-
-    <Style Selector="CheckBox">
-      <Setter Property="Foreground" Value="#DCE3EB"/>
-      <Setter Property="Cursor" Value="Hand"/>
-    </Style>
-
-    <Style Selector="ToolTip">
-      <Setter Property="Background" Value="#101318"/>
-      <Setter Property="Foreground" Value="#E7ECF2"/>
-      <Setter Property="BorderBrush" Value="#333C47"/>
+    <!-- 贴图查看器通道按钮 -->
+    <Style Selector="ToggleButton.channel">
+      <Setter Property="HorizontalAlignment" Value="Stretch"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="Background" Value="#191D23"/>
+      <Setter Property="BorderBrush" Value="#262D35"/>
       <Setter Property="BorderThickness" Value="1"/>
       <Setter Property="CornerRadius" Value="6"/>
+      <Setter Property="Padding" Value="8,6"/>
+      <Setter Property="MinHeight" Value="0"/>
+      <Setter Property="FontWeight" Value="Normal"/>
+    </Style>
+    <Style Selector="ToggleButton.channel:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#21262D"/>
+      <Setter Property="BorderBrush" Value="#333B45"/>
+    </Style>
+    <Style Selector="ToggleButton.channel:checked /template/ ContentPresenter">
+      <Setter Property="Background" Value="#1B3A2C"/>
+      <Setter Property="BorderBrush" Value="#2C7A58"/>
+    </Style>
+    <Style Selector="ToggleButton.channel:checked:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#204434"/>
+      <Setter Property="BorderBrush" Value="#389A70"/>
+    </Style>
+
+    <!-- 列表行 -->
+    <Style Selector="Border.row">
+      <Setter Property="CornerRadius" Value="6"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Padding" Value="6,5"/>
+    </Style>
+    <Style Selector="Border.row:pointerover">
+      <Setter Property="Background" Value="#1E2228"/>
+    </Style>
+
+    <!-- 复选框 -->
+    <Style Selector="CheckBox">
+      <Setter Property="Foreground" Value="#DCE4EC"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="MinWidth" Value="0"/>
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+
+    <!-- 进度条 -->
+    <Style Selector="ProgressBar">
+      <Setter Property="Foreground" Value="#2BD17E"/>
+      <Setter Property="Background" Value="#2A2F38"/>
+      <Setter Property="CornerRadius" Value="2"/>
+    </Style>
+
+    <!-- 提示气泡 -->
+    <Style Selector="ToolTip">
+      <Setter Property="Background" Value="#0F1216"/>
+      <Setter Property="Foreground" Value="#E6EBF1"/>
+      <Setter Property="BorderBrush" Value="#343C47"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CornerRadius" Value="5"/>
       <Setter Property="FontSize" Value="11.5"/>
+      <Setter Property="Padding" Value="8,5"/>
     </Style>
   </Application.Styles>
 </Application>

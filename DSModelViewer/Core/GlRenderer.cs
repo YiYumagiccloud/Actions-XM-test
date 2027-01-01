@@ -1,0 +1,1088 @@
+using System.Numerics;
+using System.Runtime.InteropServices;
+using OpenTK.Graphics.OpenGL4;
+using OTK = OpenTK.Mathematics;
+
+namespace DSModelViewer.Core;
+
+/// <summary>
+/// 基于 OpenGL 3.3 Core / OpenGL ES 3.0 的硬件光栅化渲染器。
+/// 管线参考 DSAnimStudio：HDR(RGBA16F) 离屏渲染 + MSAA + 色调映射后处理；
+/// 光照沿用与 CPU 版一致的 PBR 近似（GGX 高光 + 程序化棚拍环境），保证两条路径观感一致。
+/// </summary>
+public sealed class GlRenderer : IDisposable
+{
+    private const int VertexStride = 48; // pos(12) + normal(12) + uv(8) + tangent(16)
+    private const float NearPlane = 0.03f;
+    private const float FarPlane = 400f;
+    private const int MaxAnisotropy = 8;
+
+    private bool _initialized;
+    private bool _isEs;
+
+    public bool IsInitialized => _initialized;
+    public string BackendDescription { get; private set; } = "OpenGL";
+    public string VersionText { get; private set; } = "";
+    public string RendererText { get; private set; } = "";
+
+    // ---------- 着色器程序与 uniform 位置 ----------
+    private int _sceneProg, _gridProg, _tonemapProg, _lineProg;
+    private readonly Dictionary<string, int> _uScene = new();
+    private readonly Dictionary<string, int> _uGrid = new();
+    private readonly Dictionary<string, int> _uTonemap = new();
+    private readonly Dictionary<string, int> _uLine = new();
+
+    // ---------- 资源缓存 ----------
+    private sealed class GlMesh
+    {
+        public int Vao, Vbo, Ibo, WireIbo;
+        public int IndexCount, WireIndexCount;
+    }
+
+    private sealed class GlTexture
+    {
+        public int Id;
+    }
+
+    private readonly Dictionary<MeshData, GlMesh> _meshes = new();
+    private readonly Dictionary<TextureData, GlTexture> _texturesLinear = new();
+    private readonly Dictionary<TextureData, GlTexture> _texturesSrgb = new();
+    private SceneData? _cachedScene;
+    private int _whiteTex, _flatNormalTex;
+
+    // ---------- 固定几何 ----------
+    private int _quadVao, _quadVbo;
+    private int _emptyVao;
+    private int _gizmoVao, _gizmoVbo;
+
+    // ---------- 渲染目标 ----------
+    private int _msaaFbo, _msaaColor, _msaaDepth, _msaaW, _msaaH, _msaaSamples;
+    private int _resolveFbo, _resolveTex, _resolveW, _resolveH;
+    private int _capFbo, _capColor, _capDepth, _capW, _capH;
+    private int _samples = 1;
+    private bool _aniso;
+
+    public void Dispose()
+    {
+        if (!_initialized) return;
+        try
+        {
+            ClearCache();
+            DeleteTargets();
+            foreach (int p in new[] { _sceneProg, _gridProg, _tonemapProg, _lineProg })
+                if (p != 0) GL.DeleteProgram(p);
+            if (_whiteTex != 0) GL.DeleteTexture(_whiteTex);
+            if (_flatNormalTex != 0) GL.DeleteTexture(_flatNormalTex);
+            if (_quadVao != 0) GL.DeleteVertexArray(_quadVao);
+            if (_quadVbo != 0) GL.DeleteBuffer(_quadVbo);
+            if (_emptyVao != 0) GL.DeleteVertexArray(_emptyVao);
+            if (_gizmoVao != 0) GL.DeleteVertexArray(_gizmoVao);
+            if (_gizmoVbo != 0) GL.DeleteBuffer(_gizmoVbo);
+        }
+        catch
+        {
+            // 上下文可能已经销毁，忽略清理异常
+        }
+        _initialized = false;
+    }
+
+    // =====================================================================
+    //  初始化
+    // =====================================================================
+
+    public void Initialize()
+    {
+        if (_initialized) return;
+
+        VersionText = GL.GetString(StringName.Version) ?? "";
+        RendererText = GL.GetString(StringName.Renderer) ?? "";
+        _isEs = VersionText.Contains("OpenGL ES", StringComparison.OrdinalIgnoreCase);
+
+        string ext = GL.GetString(StringName.Extensions) ?? "";
+        _aniso = (!_isEs && ext.Length == 0) || ext.Contains("GL_EXT_texture_filter_anisotropic", StringComparison.Ordinal);
+
+        int maxSamples = 1;
+        try { maxSamples = GL.GetInteger((GetPName)0x8D57); } catch { maxSamples = 1; } // GL_MAX_SAMPLES
+        _samples = Math.Clamp(maxSamples, 1, 4);
+
+        _sceneProg = BuildProgram(SceneVs, SceneFs);
+        _gridProg = BuildProgram(GridVs, GridFs);
+        _tonemapProg = BuildProgram(TonemapVs, TonemapFs);
+        _lineProg = BuildProgram(LineVs, LineFs);
+
+        foreach (string n in new[]
+                 {
+                     "uViewProj", "uCamPos", "uKeyDir", "uKeyCol", "uFillDir", "uFillCol", "uRimDir", "uRimCol",
+                     "uSkyAmb", "uGroundAmb", "uBaseColor", "uMetallicFactor", "uRoughness", "uCrystal",
+                     "uUseTextures", "uHasAlbedo", "uHasNormal", "uHasMetal", "uHasTangent",
+                     "uAlbedoTex", "uNormalTex", "uMetalTex", "uForceMode", "uDepthBias",
+                 })
+            _uScene[n] = GL.GetUniformLocation(_sceneProg, n);
+
+        foreach (string n in new[] { "uViewProj", "uCamPos", "uTarget", "uExtent" })
+            _uGrid[n] = GL.GetUniformLocation(_gridProg, n);
+
+        foreach (string n in new[] { "uSceneTex", "uExposure", "uRes" })
+            _uTonemap[n] = GL.GetUniformLocation(_tonemapProg, n);
+
+        _uLine["uViewProj"] = GL.GetUniformLocation(_lineProg, "uViewProj");
+
+        // 默认贴图：纯白（无 albedo 时）与平面法线
+        _whiteTex = UploadSolid(255, 255, 255, 255, srgb: false);
+        _flatNormalTex = UploadSolid(128, 128, 255, 255, srgb: false);
+
+        // 地面网格四边形
+        _quadVao = GL.GenVertexArray();
+        _quadVbo = GL.GenBuffer();
+        GL.BindVertexArray(_quadVao);
+        GL.BindBuffer(BufferTarget.ArrayBuffer, _quadVbo);
+        unsafe
+        {
+            const int e = 9;
+            float[] verts =
+            {
+                -e, 0, -e, -e, 0, e, e, 0, e,
+                -e, 0, -e, e, 0, e, e, 0, -e,
+            };
+            fixed (float* p = verts)
+                GL.BufferData(BufferTarget.ArrayBuffer, verts.Length * sizeof(float), (IntPtr)p, BufferUsageHint.StaticDraw);
+        }
+        GL.EnableVertexAttribArray(0);
+        GL.VertexAttribPointer(0, 3, VertexAttribPointerType.Float, false, 12, IntPtr.Zero);
+        GL.BindVertexArray(0);
+
+        // 原点小坐标轴
+        _gizmoVao = GL.GenVertexArray();
+        _gizmoVbo = GL.GenBuffer();
+        GL.BindVertexArray(_gizmoVao);
+        GL.BindBuffer(BufferTarget.ArrayBuffer, _gizmoVbo);
+        unsafe
+        {
+            const float y = 0.002f;
+            const float len = 0.24f;
+            float[] v =
+            {
+                0, y, 0, 0.34f, 0.40f, 1.45f,
+                len, y, 0, 0.34f, 0.40f, 1.45f,
+                0, y, 0, 0.46f, 1.50f, 0.50f,
+                0, len, 0, 0.46f, 1.50f, 0.50f,
+                0, y, 0, 1.50f, 0.62f, 0.24f,
+                0, y, len, 1.50f, 0.62f, 0.24f,
+            };
+            fixed (float* p = v)
+                GL.BufferData(BufferTarget.ArrayBuffer, v.Length * sizeof(float), (IntPtr)p, BufferUsageHint.StaticDraw);
+        }
+        GL.EnableVertexAttribArray(0);
+        GL.VertexAttribPointer(0, 3, VertexAttribPointerType.Float, false, 24, IntPtr.Zero);
+        GL.EnableVertexAttribArray(1);
+        GL.VertexAttribPointer(1, 3, VertexAttribPointerType.Float, false, 24, (IntPtr)12);
+        GL.BindVertexArray(0);
+
+        _emptyVao = GL.GenVertexArray();
+
+        BackendDescription = _isEs
+            ? $"OpenGL ES {ExtractEsVersion(VersionText)}"
+            : $"OpenGL {ExtractGlVersion(VersionText)}";
+        _initialized = true;
+    }
+
+    private static string ExtractGlVersion(string v)
+    {
+        int space = v.IndexOf(' ');
+        return space > 0 ? v[..space] : v;
+    }
+
+    private static string ExtractEsVersion(string v)
+    {
+        // "OpenGL ES 3.0 (ANGLE ...)" → "3.0"
+        int idx = v.IndexOf("ES ", StringComparison.Ordinal);
+        if (idx < 0) return v;
+        string rest = v[(idx + 3)..];
+        int sp = rest.IndexOf(' ');
+        return sp > 0 ? rest[..sp] : rest;
+    }
+
+    // =====================================================================
+    //  主渲染入口
+    // =====================================================================
+
+    /// <summary>渲染到指定帧缓冲（0 表示窗口默认帧缓冲），尺寸为物理像素。</summary>
+    public void Render(SceneData scene, OrbitCamera camera, int width, int height, RenderSettings settings, int targetFramebuffer)
+    {
+        if (!_initialized) throw new InvalidOperationException("GlRenderer 尚未初始化");
+        width = Math.Max(1, width);
+        height = Math.Max(1, height);
+
+        if (!ReferenceEquals(_cachedScene, scene))
+        {
+            ClearCache();
+            _cachedScene = scene;
+        }
+
+        EnsureMsaa(width, height);
+        EnsureResolve(width, height);
+
+        camera.GetBasis(out Vector3 camPos, out Vector3 camRight, out Vector3 camUp, out Vector3 camForward);
+        Vector3 toCam = -camForward;
+        Vector3 keyDir = Vector3.Normalize(-0.46f * camRight + 0.62f * camUp + 0.64f * toCam);
+        Vector3 fillDir = Vector3.Normalize(0.72f * camRight + 0.10f * camUp + 0.64f * toCam);
+        Vector3 rimDir = Vector3.Normalize(0.25f * camRight + 0.42f * camUp - 0.88f * toCam);
+
+        var view = Matrix4x4.CreateLookAt(camPos, camera.Target, Vector3.UnitY);
+        var proj = Matrix4x4.CreatePerspectiveFieldOfView(camera.FovYDeg * MathF.PI / 180f, width / (float)height, NearPlane, FarPlane);
+        var vp = view * proj;
+        var vpData = new float[16]
+        {
+            vp.M11, vp.M12, vp.M13, vp.M14,
+            vp.M21, vp.M22, vp.M23, vp.M24,
+            vp.M31, vp.M32, vp.M33, vp.M34,
+            vp.M41, vp.M42, vp.M43, vp.M44,
+        };
+
+        // ---------- 场景通道（MSAA HDR）----------
+        GL.BindFramebuffer(FramebufferTarget.Framebuffer, _msaaFbo);
+        GL.Viewport(0, 0, width, height);
+        GL.Disable(EnableCap.ScissorTest);
+        GL.ColorMask(true, true, true, true);
+        GL.DepthMask(true);
+        GL.ClearColor(0f, 0f, 0f, 0f);
+        GL.ClearDepth(1.0);
+        GL.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
+        GL.Enable(EnableCap.DepthTest);
+        GL.DepthFunc(DepthFunction.Less);
+        GL.Disable(EnableCap.Blend);
+        GL.Enable(EnableCap.CullFace);
+        GL.CullFace(TriangleFace.Back);
+        GL.FrontFace(FrontFaceDirection.Cw);
+
+        GL.UseProgram(_sceneProg);
+        GL.UniformMatrix4(_uScene["uViewProj"], 1, false, vpData);
+        GL.Uniform3(_uScene["uCamPos"], camPos.X, camPos.Y, camPos.Z);
+        GL.Uniform3(_uScene["uKeyDir"], keyDir.X, keyDir.Y, keyDir.Z);
+        GL.Uniform3(_uScene["uKeyCol"], 4.75f, 4.50f, 4.15f);
+        GL.Uniform3(_uScene["uFillDir"], fillDir.X, fillDir.Y, fillDir.Z);
+        GL.Uniform3(_uScene["uFillCol"], 1.30f, 1.50f, 1.85f);
+        GL.Uniform3(_uScene["uRimDir"], rimDir.X, rimDir.Y, rimDir.Z);
+        GL.Uniform3(_uScene["uRimCol"], 2.60f, 3.00f, 3.55f);
+        GL.Uniform3(_uScene["uSkyAmb"], 0.25f, 0.28f, 0.34f);
+        GL.Uniform3(_uScene["uGroundAmb"], 0.080f, 0.075f, 0.070f);
+        GL.Uniform1(_uScene["uAlbedoTex"], 0);
+        GL.Uniform1(_uScene["uNormalTex"], 1);
+        GL.Uniform1(_uScene["uMetalTex"], 2);
+        GL.Uniform1(_uScene["uDepthBias"], 0f);
+        GL.Uniform1(_uScene["uForceMode"], 0);
+
+        bool wire = settings.Wireframe;
+        bool cullState = true;
+
+        for (int pi = 0; pi < scene.Parts.Count; pi++)
+        {
+            PartData part = scene.Parts[pi];
+            if (!part.Visible) continue;
+            for (int mi = 0; mi < part.Meshes.Count; mi++)
+            {
+                MeshData mesh = part.Meshes[mi];
+                if (mesh.Indices.Length == 0 || mesh.Vertices.Length == 0) continue;
+                GlMesh gm = GetMesh(mesh);
+
+                if (mesh.CullBackfaces != cullState)
+                {
+                    cullState = mesh.CullBackfaces;
+                    if (cullState) GL.Enable(EnableCap.CullFace); else GL.Disable(EnableCap.CullFace);
+                }
+
+                if (wire)
+                {
+                    GL.Uniform1(_uScene["uForceMode"], 1);
+                }
+                else
+                {
+                    GL.Uniform1(_uScene["uForceMode"], 0);
+                    ApplyMaterial(mesh.Material, settings.UseTextures);
+                }
+
+                GL.BindVertexArray(gm.Vao);
+                GL.DrawElements(PrimitiveType.Triangles, gm.IndexCount, DrawElementsType.UnsignedInt, IntPtr.Zero);
+            }
+        }
+        GL.BindVertexArray(0);
+
+        // ---------- 地面网格 ----------
+        if (settings.ShowGrid)
+        {
+            GL.UseProgram(_gridProg);
+            GL.UniformMatrix4(_uGrid["uViewProj"], 1, false, vpData);
+            GL.Uniform3(_uGrid["uCamPos"], camPos.X, camPos.Y, camPos.Z);
+            GL.Uniform3(_uGrid["uTarget"], camera.Target.X, camera.Target.Y, camera.Target.Z);
+            GL.Uniform1(_uGrid["uExtent"], 9f);
+            GL.Enable(EnableCap.DepthTest);
+            GL.DepthFunc(DepthFunction.Less);
+            GL.DepthMask(false);
+            GL.Disable(EnableCap.CullFace);
+            GL.Enable(EnableCap.Blend);
+            GL.BlendFuncSeparate((BlendingFactorSrc)BlendingFactor.One, (BlendingFactorDest)BlendingFactor.OneMinusSrcAlpha, (BlendingFactorSrc)BlendingFactor.One, (BlendingFactorDest)BlendingFactor.OneMinusSrcAlpha);
+            GL.BindVertexArray(_quadVao);
+            GL.DrawArrays(PrimitiveType.Triangles, 0, 6);
+            GL.BindVertexArray(0);
+            GL.DepthMask(true);
+            GL.Disable(EnableCap.Blend);
+        }
+
+        // ---------- 原点小坐标轴 ----------
+        if (settings.ShowOriginGizmo)
+        {
+            GL.UseProgram(_lineProg);
+            GL.UniformMatrix4(_uLine["uViewProj"], 1, false, vpData);
+            GL.Enable(EnableCap.DepthTest);
+            GL.DepthFunc(DepthFunction.Less);
+            GL.Disable(EnableCap.CullFace);
+            GL.BindVertexArray(_gizmoVao);
+            GL.DrawArrays(PrimitiveType.Lines, 0, 6);
+            GL.BindVertexArray(0);
+        }
+
+        // ---------- 线框边线 ----------
+        if (wire)
+        {
+            GL.UseProgram(_sceneProg);
+            GL.Uniform1(_uScene["uForceMode"], 2);
+            GL.Uniform1(_uScene["uDepthBias"], 0.0009f);
+            GL.DepthFunc(DepthFunction.Lequal);
+            GL.Enable(EnableCap.Blend);
+            GL.BlendFuncSeparate((BlendingFactorSrc)BlendingFactor.SrcAlpha, (BlendingFactorDest)BlendingFactor.OneMinusSrcAlpha, (BlendingFactorSrc)BlendingFactor.One, (BlendingFactorDest)BlendingFactor.OneMinusSrcAlpha);
+            bool cs = true;
+            // 重新按 CullBackfaces 设置
+            GL.Disable(EnableCap.CullFace);
+            for (int pi = 0; pi < scene.Parts.Count; pi++)
+            {
+                PartData part = scene.Parts[pi];
+                if (!part.Visible) continue;
+                for (int mi = 0; mi < part.Meshes.Count; mi++)
+                {
+                    MeshData mesh = part.Meshes[mi];
+                    if (mesh.WireIndices().Length == 0) continue;
+                    GlMesh gm = GetMesh(mesh);
+                    if (mesh.CullBackfaces != cs)
+                    {
+                        cs = mesh.CullBackfaces;
+                        if (cs) GL.Enable(EnableCap.CullFace); else GL.Disable(EnableCap.CullFace);
+                    }
+                    GL.BindVertexArray(gm.Vao);
+                    GL.BindBuffer(BufferTarget.ElementArrayBuffer, gm.WireIbo);
+                    GL.DrawElements(PrimitiveType.Lines, gm.WireIndexCount, DrawElementsType.UnsignedInt, IntPtr.Zero);
+                    GL.BindBuffer(BufferTarget.ElementArrayBuffer, gm.Ibo);
+                }
+            }
+            GL.BindVertexArray(0);
+            GL.Disable(EnableCap.Blend);
+            GL.Uniform1(_uScene["uDepthBias"], 0f);
+            GL.DepthFunc(DepthFunction.Less);
+        }
+
+        // ---------- 解析 MSAA ----------
+        GL.BindFramebuffer(FramebufferTarget.ReadFramebuffer, _msaaFbo);
+        GL.BindFramebuffer(FramebufferTarget.DrawFramebuffer, _resolveFbo);
+        GL.BlitFramebuffer(0, 0, width, height, 0, 0, width, height, ClearBufferMask.ColorBufferBit, BlitFramebufferFilter.Nearest);
+
+        // ---------- 色调映射输出 ----------
+        GL.BindFramebuffer(FramebufferTarget.Framebuffer, targetFramebuffer);
+        GL.Viewport(0, 0, width, height);
+        GL.Disable(EnableCap.DepthTest);
+        GL.Disable(EnableCap.CullFace);
+        GL.Disable(EnableCap.Blend);
+        GL.DepthMask(false);
+        GL.UseProgram(_tonemapProg);
+        GL.ActiveTexture(TextureUnit.Texture0);
+        GL.BindTexture(TextureTarget.Texture2D, _resolveTex);
+        GL.Uniform1(_uTonemap["uSceneTex"], 0);
+        GL.Uniform1(_uTonemap["uExposure"], settings.Exposure);
+        GL.Uniform2(_uTonemap["uRes"], (float)width, (float)height);
+        GL.BindVertexArray(_emptyVao);
+        GL.DrawArrays(PrimitiveType.Triangles, 0, 3);
+        GL.BindVertexArray(0);
+        GL.DepthMask(true);
+        GL.ActiveTexture(TextureUnit.Texture0);
+        GL.BindTexture(TextureTarget.Texture2D, 0);
+        GL.UseProgram(0);
+    }
+
+    /// <summary>离屏渲染并读回 BGRA 像素（用于截图与自动化测试）。</summary>
+    public byte[] RenderToBgra(SceneData scene, OrbitCamera camera, int width, int height, RenderSettings settings)
+    {
+        width = Math.Max(8, width);
+        height = Math.Max(8, height);
+        EnsureCapture(width, height);
+        Render(scene, camera, width, height, settings, _capFbo);
+
+        GL.BindFramebuffer(FramebufferTarget.ReadFramebuffer, _capFbo);
+        GL.ReadBuffer(ReadBufferMode.ColorAttachment0);
+        GL.PixelStore(PixelStoreParameter.PackAlignment, 1);
+        byte[] rgba = new byte[width * height * 4];
+        unsafe
+        {
+            fixed (byte* p = rgba)
+                GL.ReadPixels(0, 0, width, height, PixelFormat.Rgba, PixelType.UnsignedByte, (IntPtr)p);
+        }
+        byte[] bgra = new byte[width * height * 4];
+        for (int y = 0; y < height; y++)
+        {
+            int src = (height - 1 - y) * width * 4;
+            int dst = y * width * 4;
+            for (int x = 0; x < width; x++)
+            {
+                int s = src + x * 4;
+                int d = dst + x * 4;
+                bgra[d] = rgba[s + 2];
+                bgra[d + 1] = rgba[s + 1];
+                bgra[d + 2] = rgba[s + 0];
+                bgra[d + 3] = 255;
+            }
+        }
+        GL.BindFramebuffer(FramebufferTarget.Framebuffer, 0);
+        return bgra;
+    }
+
+    private void ApplyMaterial(MaterialData mat, bool useTextures)
+    {
+        bool albedoOn = useTextures && mat.Albedo != null;
+        bool normalOn = useTextures && mat.Normal != null;
+        bool metalOn = useTextures && mat.Metallic != null && mat.MetallicFactor > 0.5f;
+
+        GL.ActiveTexture(TextureUnit.Texture0);
+        GL.BindTexture(TextureTarget.Texture2D, albedoOn ? GetTexture(mat.Albedo!, srgb: true) : _whiteTex);
+        GL.ActiveTexture(TextureUnit.Texture1);
+        GL.BindTexture(TextureTarget.Texture2D, normalOn ? GetTexture(mat.Normal!, srgb: false) : _flatNormalTex);
+        GL.ActiveTexture(TextureUnit.Texture2);
+        GL.BindTexture(TextureTarget.Texture2D, metalOn ? GetTexture(mat.Metallic!, srgb: false) : _whiteTex);
+
+        GL.Uniform1(_uScene["uUseTextures"], useTextures ? 1 : 0);
+        GL.Uniform1(_uScene["uHasAlbedo"], albedoOn ? 1 : 0);
+        GL.Uniform1(_uScene["uHasNormal"], normalOn ? 1 : 0);
+        GL.Uniform1(_uScene["uHasMetal"], metalOn ? 1 : 0);
+        GL.Uniform1(_uScene["uHasTangent"], 1);
+        GL.Uniform3(_uScene["uBaseColor"], mat.BaseColor.X, mat.BaseColor.Y, mat.BaseColor.Z);
+        GL.Uniform1(_uScene["uMetallicFactor"], mat.MetallicFactor);
+        GL.Uniform1(_uScene["uRoughness"], mat.Roughness);
+        GL.Uniform1(_uScene["uCrystal"], mat.IsCrystal ? 1 : 0);
+    }
+
+    // =====================================================================
+    //  资源上传
+    // =====================================================================
+
+    private GlMesh GetMesh(MeshData mesh)
+    {
+        if (_meshes.TryGetValue(mesh, out GlMesh? gm)) return gm;
+        gm = new GlMesh();
+        Vertex[] verts = mesh.Vertices;
+        int[] idx = mesh.Indices;
+        int[] widx = mesh.WireIndices();
+
+        gm.Vao = GL.GenVertexArray();
+        gm.Vbo = GL.GenBuffer();
+        gm.Ibo = GL.GenBuffer();
+        gm.WireIbo = GL.GenBuffer();
+
+        GL.BindVertexArray(gm.Vao);
+        GL.BindBuffer(BufferTarget.ArrayBuffer, gm.Vbo);
+        unsafe
+        {
+            fixed (Vertex* p = verts)
+                GL.BufferData(BufferTarget.ArrayBuffer, verts.Length * VertexStride, (IntPtr)p, BufferUsageHint.StaticDraw);
+        }
+        GL.EnableVertexAttribArray(0);
+        GL.VertexAttribPointer(0, 3, VertexAttribPointerType.Float, false, VertexStride, IntPtr.Zero);
+        GL.EnableVertexAttribArray(1);
+        GL.VertexAttribPointer(1, 3, VertexAttribPointerType.Float, false, VertexStride, (IntPtr)12);
+        GL.EnableVertexAttribArray(2);
+        GL.VertexAttribPointer(2, 2, VertexAttribPointerType.Float, false, VertexStride, (IntPtr)24);
+        GL.EnableVertexAttribArray(3);
+        GL.VertexAttribPointer(3, 4, VertexAttribPointerType.Float, false, VertexStride, (IntPtr)32);
+
+        GL.BindBuffer(BufferTarget.ElementArrayBuffer, gm.Ibo);
+        unsafe
+        {
+            fixed (int* p = idx)
+                GL.BufferData(BufferTarget.ElementArrayBuffer, idx.Length * sizeof(int), (IntPtr)p, BufferUsageHint.StaticDraw);
+            fixed (int* p = widx)
+            {
+                GL.BindBuffer(BufferTarget.ElementArrayBuffer, gm.WireIbo);
+                GL.BufferData(BufferTarget.ElementArrayBuffer, widx.Length * sizeof(int), (IntPtr)p, BufferUsageHint.StaticDraw);
+            }
+        }
+        GL.BindBuffer(BufferTarget.ElementArrayBuffer, gm.Ibo);
+        GL.BindVertexArray(0);
+
+        gm.IndexCount = idx.Length;
+        gm.WireIndexCount = widx.Length;
+        _meshes[mesh] = gm;
+        return gm;
+    }
+
+    private int GetTexture(TextureData tex, bool srgb)
+    {
+        var cache = srgb ? _texturesSrgb : _texturesLinear;
+        if (cache.TryGetValue(tex, out GlTexture? gt)) return gt.Id;
+
+        int id = GL.GenTexture();
+        GL.BindTexture(TextureTarget.Texture2D, id);
+        GL.PixelStore(PixelStoreParameter.UnpackAlignment, 1);
+        PixelInternalFormat internalFormat = srgb
+            ? (PixelInternalFormat)0x8C43   // GL_SRGB8_ALPHA8
+            : (PixelInternalFormat)0x8058;  // GL_RGBA8
+
+        for (int level = 0; level < tex.Mips.Count; level++)
+        {
+            MipLevel mip = tex.Mips[level];
+            unsafe
+            {
+                fixed (byte* p = mip.Pixels)
+                    GL.TexImage2D(TextureTarget.Texture2D, level, internalFormat, mip.Width, mip.Height, 0,
+                        PixelFormat.Rgba, PixelType.UnsignedByte, (IntPtr)p);
+            }
+        }
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.LinearMipmapLinear);
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Linear);
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, (int)TextureWrapMode.Repeat);
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, (int)TextureWrapMode.Repeat);
+        if (_aniso)
+            GL.TexParameter(TextureTarget.Texture2D, (TextureParameterName)0x84FE, (float)MaxAnisotropy);
+
+        gt = new GlTexture { Id = id };
+        cache[tex] = gt;
+        return id;
+    }
+
+    private int UploadSolid(byte r, byte g, byte b, byte a, bool srgb)
+    {
+        int id = GL.GenTexture();
+        GL.BindTexture(TextureTarget.Texture2D, id);
+        byte[] px = { r, g, b, a };
+        PixelInternalFormat internalFormat = srgb ? (PixelInternalFormat)0x8C43 : (PixelInternalFormat)0x8058;
+        unsafe
+        {
+            fixed (byte* p = px)
+                GL.TexImage2D(TextureTarget.Texture2D, 0, internalFormat, 1, 1, 0, PixelFormat.Rgba, PixelType.UnsignedByte, (IntPtr)p);
+        }
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.Nearest);
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Nearest);
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, (int)TextureWrapMode.Repeat);
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, (int)TextureWrapMode.Repeat);
+        GL.BindTexture(TextureTarget.Texture2D, 0);
+        return id;
+    }
+
+    private void ClearCache()
+    {
+        foreach (var gm in _meshes.Values)
+        {
+            GL.DeleteVertexArray(gm.Vao);
+            GL.DeleteBuffer(gm.Vbo);
+            GL.DeleteBuffer(gm.Ibo);
+            GL.DeleteBuffer(gm.WireIbo);
+        }
+        _meshes.Clear();
+        foreach (var t in _texturesLinear.Values) GL.DeleteTexture(t.Id);
+        foreach (var t in _texturesSrgb.Values) GL.DeleteTexture(t.Id);
+        _texturesLinear.Clear();
+        _texturesSrgb.Clear();
+    }
+
+    // =====================================================================
+    //  渲染目标管理
+    // =====================================================================
+
+    private void EnsureMsaa(int w, int h)
+    {
+        if (_msaaFbo != 0 && _msaaW == w && _msaaH == h && _msaaSamples == _samples) return;
+        DeleteMsaa();
+        _msaaW = w;
+        _msaaH = h;
+
+        // RGBA16F 优先，失败时退回 RGBA8 / 单采样
+        foreach (var (fmt, samples) in new[]
+                 {
+                     ((int)0x881A, _samples), // RGBA16F
+                     ((int)0x8058, _samples), // RGBA8
+                     ((int)0x8058, 1),
+                 })
+        {
+            if (TryCreateMsaa(w, h, samples, fmt))
+            {
+                _msaaSamples = samples;
+                return;
+            }
+            DeleteMsaa();
+        }
+        throw new InvalidOperationException("无法创建 MSAA 渲染目标");
+    }
+
+    private bool TryCreateMsaa(int w, int h, int samples, int colorFormat)
+    {
+        _msaaFbo = GL.GenFramebuffer();
+        GL.BindFramebuffer(FramebufferTarget.Framebuffer, _msaaFbo);
+        _msaaColor = GL.GenRenderbuffer();
+        GL.BindRenderbuffer(RenderbufferTarget.Renderbuffer, _msaaColor);
+        GL.RenderbufferStorageMultisample(RenderbufferTarget.Renderbuffer, samples, (RenderbufferStorage)colorFormat, w, h);
+        GL.FramebufferRenderbuffer(FramebufferTarget.Framebuffer, FramebufferAttachment.ColorAttachment0, RenderbufferTarget.Renderbuffer, _msaaColor);
+
+        _msaaDepth = GL.GenRenderbuffer();
+        GL.BindRenderbuffer(RenderbufferTarget.Renderbuffer, _msaaDepth);
+        GL.RenderbufferStorageMultisample(RenderbufferTarget.Renderbuffer, samples, RenderbufferStorage.DepthComponent24, w, h);
+        GL.FramebufferRenderbuffer(FramebufferTarget.Framebuffer, FramebufferAttachment.DepthAttachment, RenderbufferTarget.Renderbuffer, _msaaDepth);
+
+        var status = GL.CheckFramebufferStatus(FramebufferTarget.Framebuffer);
+        GL.BindFramebuffer(FramebufferTarget.Framebuffer, 0);
+        return status == FramebufferErrorCode.FramebufferComplete;
+    }
+
+    private void EnsureResolve(int w, int h)
+    {
+        if (_resolveFbo != 0 && _resolveW == w && _resolveH == h) return;
+        if (_resolveFbo != 0)
+        {
+            GL.DeleteFramebuffer(_resolveFbo);
+            GL.DeleteTexture(_resolveTex);
+        }
+        _resolveW = w;
+        _resolveH = h;
+
+        // HDR（RGBA16F）优先；若平台不支持浮点颜色附件，退回 RGBA8 以便 OpenGL ES 3.0 / ANGLE 也能正常显示
+        if (TryCreateResolve(w, h, hdr: true)) return;
+        GL.DeleteFramebuffer(_resolveFbo);
+        GL.DeleteTexture(_resolveTex);
+        _resolveFbo = 0;
+        _resolveTex = 0;
+        TryCreateResolve(w, h, hdr: false);
+    }
+
+    private bool TryCreateResolve(int w, int h, bool hdr)
+    {
+        _resolveTex = GL.GenTexture();
+        GL.BindTexture(TextureTarget.Texture2D, _resolveTex);
+        if (hdr)
+            GL.TexImage2D(TextureTarget.Texture2D, 0, (PixelInternalFormat)0x881A, w, h, 0, PixelFormat.Rgba, PixelType.HalfFloat, IntPtr.Zero);
+        else
+            GL.TexImage2D(TextureTarget.Texture2D, 0, PixelInternalFormat.Rgba8, w, h, 0, PixelFormat.Rgba, PixelType.UnsignedByte, IntPtr.Zero);
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.Linear);
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Linear);
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, (int)TextureWrapMode.ClampToEdge);
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, (int)TextureWrapMode.ClampToEdge);
+        GL.BindTexture(TextureTarget.Texture2D, 0);
+
+        _resolveFbo = GL.GenFramebuffer();
+        GL.BindFramebuffer(FramebufferTarget.Framebuffer, _resolveFbo);
+        GL.FramebufferTexture2D(FramebufferTarget.Framebuffer, FramebufferAttachment.ColorAttachment0, TextureTarget.Texture2D, _resolveTex, 0);
+        var status = GL.CheckFramebufferStatus(FramebufferTarget.Framebuffer);
+        GL.BindFramebuffer(FramebufferTarget.Framebuffer, 0);
+        if (status != FramebufferErrorCode.FramebufferComplete)
+        {
+            GL.DeleteFramebuffer(_resolveFbo);
+            GL.DeleteTexture(_resolveTex);
+            _resolveFbo = 0;
+            _resolveTex = 0;
+            return false;
+        }
+        return true;
+    }
+
+    private void EnsureCapture(int w, int h)
+    {
+        if (_capFbo != 0 && _capW == w && _capH == h) return;
+        if (_capFbo != 0)
+        {
+            GL.DeleteFramebuffer(_capFbo);
+            GL.DeleteRenderbuffer(_capColor);
+            GL.DeleteRenderbuffer(_capDepth);
+        }
+        _capW = w;
+        _capH = h;
+        _capFbo = GL.GenFramebuffer();
+        GL.BindFramebuffer(FramebufferTarget.Framebuffer, _capFbo);
+        _capColor = GL.GenRenderbuffer();
+        GL.BindRenderbuffer(RenderbufferTarget.Renderbuffer, _capColor);
+        GL.RenderbufferStorage(RenderbufferTarget.Renderbuffer, RenderbufferStorage.Rgba8, w, h);
+        GL.FramebufferRenderbuffer(FramebufferTarget.Framebuffer, FramebufferAttachment.ColorAttachment0, RenderbufferTarget.Renderbuffer, _capColor);
+        _capDepth = GL.GenRenderbuffer();
+        GL.BindRenderbuffer(RenderbufferTarget.Renderbuffer, _capDepth);
+        GL.RenderbufferStorage(RenderbufferTarget.Renderbuffer, RenderbufferStorage.DepthComponent24, w, h);
+        GL.FramebufferRenderbuffer(FramebufferTarget.Framebuffer, FramebufferAttachment.DepthAttachment, RenderbufferTarget.Renderbuffer, _capDepth);
+        GL.BindFramebuffer(FramebufferTarget.Framebuffer, 0);
+    }
+
+    private void DeleteMsaa()
+    {
+        if (_msaaFbo != 0) GL.DeleteFramebuffer(_msaaFbo);
+        if (_msaaColor != 0) GL.DeleteRenderbuffer(_msaaColor);
+        if (_msaaDepth != 0) GL.DeleteRenderbuffer(_msaaDepth);
+        _msaaFbo = _msaaColor = _msaaDepth = 0;
+    }
+
+    private void DeleteTargets()
+    {
+        DeleteMsaa();
+        if (_resolveFbo != 0) GL.DeleteFramebuffer(_resolveFbo);
+        if (_resolveTex != 0) GL.DeleteTexture(_resolveTex);
+        _resolveFbo = _resolveTex = 0;
+        if (_capFbo != 0) GL.DeleteFramebuffer(_capFbo);
+        if (_capColor != 0) GL.DeleteRenderbuffer(_capColor);
+        if (_capDepth != 0) GL.DeleteRenderbuffer(_capDepth);
+        _capFbo = _capColor = _capDepth = 0;
+    }
+
+    // =====================================================================
+    //  着色器编译
+    // =====================================================================
+
+    private string Header => _isEs
+        ? "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n"
+        : "#version 330 core\n";
+
+    private int BuildProgram(string vsBody, string fsBody)
+    {
+        int vs = Compile(ShaderType.VertexShader, Header + vsBody);
+        int fs = Compile(ShaderType.FragmentShader, Header + fsBody);
+        int prog = GL.CreateProgram();
+        GL.AttachShader(prog, vs);
+        GL.AttachShader(prog, fs);
+        GL.LinkProgram(prog);
+        GL.GetProgram(prog, GetProgramParameterName.LinkStatus, out int ok);
+        string log = GL.GetProgramInfoLog(prog) ?? "";
+        GL.DeleteShader(vs);
+        GL.DeleteShader(fs);
+        if (ok == 0)
+        {
+            GL.DeleteProgram(prog);
+            throw new InvalidOperationException("着色器链接失败：" + log);
+        }
+        return prog;
+    }
+
+    private static int Compile(ShaderType type, string src)
+    {
+        int sh = GL.CreateShader(type);
+        // 使用数组 + 显式长度重载，避免不同后端对字符串长度处理不一致
+        string[] sources = { src };
+        GL.ShaderSource(sh, 1, sources, (int[]?)null);
+        GL.CompileShader(sh);
+        GL.GetShader(sh, ShaderParameter.CompileStatus, out int ok);
+        if (ok == 0)
+        {
+            string log = GL.GetShaderInfoLog(sh) ?? "";
+            try { System.IO.File.WriteAllText("/tmp/failed_shader.glsl", src); } catch { }
+            GL.DeleteShader(sh);
+            throw new InvalidOperationException($"着色器编译失败（{type}）：{log}");
+        }
+        return sh;
+    }
+
+    // =====================================================================
+    //  GLSL 源码
+    // =====================================================================
+
+    private const string SceneVs = @"
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNormal;
+layout(location=2) in vec2 aUV;
+layout(location=3) in vec4 aTangent;
+
+uniform mat4 uViewProj;
+uniform float uDepthBias;
+
+out vec3 vWorldPos;
+out vec3 vNormal;
+out vec4 vTangent;
+out vec2 vUV;
+
+void main() {
+    vWorldPos = aPos;
+    vNormal = aNormal;
+    vTangent = aTangent;
+    vUV = aUV;
+    gl_Position = uViewProj * vec4(aPos, 1.0);
+    gl_Position.z -= uDepthBias * gl_Position.w;
+}
+";
+
+    private const string SceneFs = @"
+in vec3 vWorldPos;
+in vec3 vNormal;
+in vec4 vTangent;
+in vec2 vUV;
+out vec4 outColor;
+
+uniform vec3 uCamPos;
+uniform vec3 uKeyDir, uKeyCol, uFillDir, uFillCol, uRimDir, uRimCol;
+uniform vec3 uSkyAmb, uGroundAmb;
+uniform vec3 uBaseColor;
+uniform float uMetallicFactor;
+uniform float uRoughness;
+uniform int uCrystal;
+uniform int uUseTextures;
+uniform int uHasAlbedo, uHasNormal, uHasMetal, uHasTangent;
+uniform int uForceMode;
+uniform sampler2D uAlbedoTex, uNormalTex, uMetalTex;
+
+void addLight(vec3 N, vec3 V, float ndv, vec3 f0, vec3 diffuseAlbedo, vec3 L, vec3 lightCol, inout vec3 color) {
+    float ndl = dot(N, L);
+    if (ndl <= 0.0) return;
+    vec3 H = L + V;
+    float hlen = length(H);
+    if (hlen < 1e-8) return;
+    H /= hlen;
+    float ndh = max(dot(N, H), 0.0);
+    float vdh = max(dot(V, H), 0.0);
+
+    float a = uRoughness * uRoughness;
+    float a2 = a * a;
+    float d = ndh * ndh * (a2 - 1.0) + 1.0;
+    float D = a2 / (3.14159265 * d * d + 1e-6);
+
+    float k = (uRoughness + 1.0) * (uRoughness + 1.0) / 8.0;
+    float G = (ndv / (ndv * (1.0 - k) + k)) * (ndl / (ndl * (1.0 - k) + k));
+
+    float fres = pow(1.0 - vdh, 5.0);
+    vec3 F = f0 + (vec3(1.0) - f0) * fres;
+
+    vec3 diff = (vec3(1.0) - F) * diffuseAlbedo * (ndl / 3.14159265);
+    vec3 spec = F * (D * G / (4.0 * ndv * ndl + 1e-4) * ndl);
+    color += (diff + spec) * lightCol;
+}
+
+vec3 studioEnv(vec3 r, float rough) {
+    vec3 zenith = vec3(0.58, 0.65, 0.75);
+    vec3 horizon = vec3(0.36, 0.38, 0.42);
+    vec3 ground = vec3(0.09, 0.09, 0.095);
+    vec3 c = r.y >= 0.0
+        ? mix(horizon, zenith, pow(r.y, 0.55))
+        : mix(horizon * 0.5, ground, pow(-r.y, 0.5));
+
+    float sharp = 1.0 - rough;
+    float kd = max(dot(r, uKeyDir), 0.0);
+    c += vec3(1.0, 0.95, 0.86) * (pow(kd, 6.0 + 70.0 * sharp) * (0.35 + 1.15 * sharp));
+
+    float fd = max(dot(r, uFillDir), 0.0);
+    c += vec3(0.55, 0.72, 1.0) * (pow(fd, 8.0 + 40.0 * sharp) * 0.38);
+
+    float rd = max(dot(r, uRimDir), 0.0);
+    c += vec3(0.82, 0.90, 1.0) * (pow(rd, 6.0 + 40.0 * sharp) * 0.45);
+    return c;
+}
+
+void main() {
+    if (uForceMode == 1) {
+        // 线框模式下的填充色（与 CPU 版一致的深色底）
+        outColor = vec4(24.0 / 255.0, 28.0 / 255.0, 32.0 / 255.0, 1.0);
+        return;
+    }
+    if (uForceMode == 2) {
+        // 预先补偿曝光/色调映射，使线框边线最终接近 sRGB(150,235,175)
+        outColor = vec4(0.24, 1.10, 0.40, 0.52);
+        return;
+    }
+
+    vec3 N = vNormal;
+    float nlen = length(N);
+    if (nlen < 1e-8) discard;
+    N /= nlen;
+    if (!gl_FrontFacing) N = -N;
+
+    if (uUseTextures == 1 && uHasNormal == 1 && uHasTangent == 1) {
+        vec3 t = vTangent.xyz;
+        t -= N * dot(N, t);
+        if (dot(t, t) > 1e-8) {
+            t = normalize(t);
+            float handed = vTangent.w < 0.0 ? -1.0 : 1.0;
+            vec3 b = cross(N, t) * handed;
+            vec3 nt = texture(uNormalTex, vUV).xyz;
+            float nx = nt.x * 2.0 - 1.0;
+            float ny = nt.y * 2.0 - 1.0;
+            float nz2 = 1.0 - nx * nx - ny * ny;
+            float nz = nz2 > 0.0 ? sqrt(nz2) : 0.0;
+            vec3 nv = t * nx + b * ny + N * nz;
+            float l = length(nv);
+            if (l > 1e-6) N = nv / l;
+        }
+    }
+
+    vec3 albedo;
+    if (uUseTextures == 1 && uHasAlbedo == 1) {
+        vec4 a = texture(uAlbedoTex, vUV);
+        if (a.a < 0.04) discard;
+        albedo = a.rgb; // SRGB8_ALPHA8 硬件解码，已在线性空间
+    } else {
+        albedo = uBaseColor;
+    }
+
+    float metallic = uMetallicFactor;
+    if (uUseTextures == 1 && uHasMetal == 1) {
+        metallic *= texture(uMetalTex, vUV).r;
+    }
+    metallic = clamp(metallic, 0.0, 1.0);
+    if (metallic > 0.5) albedo = min(albedo * 1.18 + vec3(0.015), vec3(1.0));
+    float rough = clamp(uRoughness, 0.06, 1.0);
+
+    vec3 V = uCamPos - vWorldPos;
+    float vlen = length(V);
+    if (vlen < 1e-8) discard;
+    V /= vlen;
+
+    float ndv = max(dot(N, V), 0.001);
+    vec3 f0 = mix(vec3(0.04), albedo, metallic);
+    vec3 diffuseAlbedo = albedo * (1.0 - metallic);
+
+    vec3 color = vec3(0.0);
+    addLight(N, V, ndv, f0, diffuseAlbedo, uKeyDir, uKeyCol, color);
+    addLight(N, V, ndv, f0, diffuseAlbedo, uFillDir, uFillCol, color);
+    addLight(N, V, ndv, f0, diffuseAlbedo, uRimDir, uRimCol, color);
+
+    vec3 amb = diffuseAlbedo * mix(uGroundAmb, uSkyAmb, N.y * 0.5 + 0.5);
+    color += amb;
+
+    vec3 R = reflect(-V, N);
+    vec3 env = studioEnv(R, rough);
+    vec3 fEnv = f0 + (max(vec3(1.0 - rough), f0) - f0) * pow(1.0 - ndv, 5.0);
+    color += env * fEnv * (1.05 + 0.55 * (1.0 - rough));
+
+    if (uCrystal == 1) {
+        float fres = pow(1.0 - ndv, 3.0);
+        color += vec3(0.05, 0.12, 0.24) * (0.10 + fres * 1.1);
+    }
+
+    outColor = vec4(max(color, vec3(0.0)), 1.0);
+}
+";
+
+    private const string GridVs = @"
+layout(location=0) in vec3 aPos;
+uniform mat4 uViewProj;
+out vec3 vWorldPos;
+void main() {
+    vWorldPos = aPos;
+    gl_Position = uViewProj * vec4(aPos, 1.0);
+}
+";
+
+    private const string GridFs = @"
+in vec3 vWorldPos;
+out vec4 outColor;
+uniform vec3 uCamPos;
+uniform vec3 uTarget;
+uniform float uExtent;
+
+float gridMask(vec2 p, float scale) {
+    vec2 c = p / scale;
+    vec2 w = max(fwidth(c), vec2(1e-6));
+    vec2 f = abs(fract(c - 0.5) - 0.5) / w;
+    return 1.0 - clamp(min(f.x, f.y), 0.0, 1.0);
+}
+
+void main() {
+    vec2 p = vWorldPos.xz;
+    if (abs(p.x) > uExtent || abs(p.y) > uExtent) discard;
+
+    float d = length(p - uTarget.xz);
+    float fade = clamp(1.16 - d * 0.085, 0.0, 1.0);
+    if (fade <= 0.004) discard;
+
+    float minor = gridMask(p, 0.25);
+    float major = gridMask(p, 1.0);
+    float axisX = 1.0 - clamp(abs(p.x) / max(fwidth(p.x) * 1.7, 1e-6), 0.0, 1.0);
+    float axisZ = 1.0 - clamp(abs(p.y) / max(fwidth(p.y) * 1.7, 1e-6), 0.0, 1.0);
+    float axis = max(axisX, axisZ);
+
+    // 线性颜色经过 ACES + gamma 后接近目标 sRGB（值已预先提亮补偿）
+    vec3 minorCol = vec3(0.010, 0.66, 0.076);
+    vec3 majorCol = vec3(0.048, 1.07, 0.153);
+    vec3 axisCol = vec3(1.15, 1.01, 0.011);
+
+    vec3 c = mix(minorCol, majorCol, major);
+    c = mix(c, axisCol, axis);
+    float a = max(max(minor * 0.62, major * 0.92), axis);
+    a *= fade;
+    outColor = vec4(c * a, a);
+}
+";
+
+    private const string TonemapVs = @"
+out vec2 vUV;
+void main() {
+    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+    // 覆盖整个屏幕的大三角形：NDC 范围 -1..3，屏幕内对应的 uv 正好是 0..1
+    vUV = p;
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+";
+
+    private const string TonemapFs = @"
+in vec2 vUV;
+out vec4 outColor;
+uniform sampler2D uSceneTex;
+uniform float uExposure;
+uniform vec2 uRes;
+
+float acesChannel(float v) {
+    if (v < 0.0) v = 0.0;
+    return clamp((v * (2.51 * v + 0.03)) / (v * (2.43 * v + 0.59) + 0.14), 0.0, 1.0);
+}
+
+void main() {
+    vec4 s = texture(uSceneTex, vUV);
+    float a = clamp(s.a, 0.0, 1.0);
+    vec3 lin = s.rgb / max(a, 1e-4);
+    lin = max(lin, vec3(0.0)) * uExposure;
+    vec3 tm = vec3(acesChannel(lin.r), acesChannel(lin.g), acesChannel(lin.b));
+    vec3 disp = pow(tm, vec3(1.0 / 2.2));
+
+    // 背景竖向渐变（顶部略亮）：sRGB (59,62,67) → (37,39,42)
+    float t = clamp(1.0 - vUV.y, 0.0, 1.0);
+    float sm = t * t * (3.0 - 2.0 * t);
+    vec3 bg = mix(vec3(59.0, 62.0, 67.0) / 255.0, vec3(37.0, 39.0, 42.0) / 255.0, sm);
+
+    outColor = vec4(mix(bg, disp, a), 1.0);
+}
+";
+
+    private const string LineVs = @"
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aColor;
+uniform mat4 uViewProj;
+out vec3 vCol;
+void main() {
+    vCol = aColor;
+    gl_Position = uViewProj * vec4(aPos, 1.0);
+}
+";
+
+    private const string LineFs = @"
+in vec3 vCol;
+out vec4 outColor;
+void main() {
+    outColor = vec4(vCol, 1.0);
+}
+";
+}
+
+internal static class MeshDataExtensions
+{
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<MeshData, int[]> Cache = new();
+
+    /// <summary>把三角形索引展开为线框边索引（每条边 2 个点）。</summary>
+    public static int[] WireIndices(this MeshData mesh)
+    {
+        if (Cache.TryGetValue(mesh, out int[]? cached)) return cached;
+        int[] idx = mesh.Indices;
+        int tris = idx.Length / 3;
+        var w = new int[tris * 6];
+        for (int t = 0; t < tris; t++)
+        {
+            int a = idx[t * 3], b = idx[t * 3 + 1], c = idx[t * 3 + 2];
+            int o = t * 6;
+            w[o] = a; w[o + 1] = b;
+            w[o + 2] = b; w[o + 3] = c;
+            w[o + 4] = c; w[o + 5] = a;
+        }
+        Cache.Add(mesh, w);
+        return w;
+    }
+}

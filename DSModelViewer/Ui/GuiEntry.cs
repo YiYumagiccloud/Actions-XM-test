@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.X11;
 
 namespace DSModelViewer.Ui;
 
@@ -30,6 +31,11 @@ public static class GuiEntry
     {
         return AppBuilder.Configure<App>()
             .UsePlatformDetect()
+            // Linux / X11：优先 EGL 硬件渲染（GL 视口需要 GPU 合成），失败时退回软件合成
+            .With(new X11PlatformOptions
+            {
+                RenderingMode = new[] { X11RenderingMode.Egl, X11RenderingMode.Software },
+            })
             .LogToTrace();
     }
 }

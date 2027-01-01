@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -8,6 +9,8 @@ using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Markup.Xaml;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
 using Avalonia.Platform.Storage;
 using DSModelViewer.Core;
 
@@ -18,25 +21,38 @@ public partial class MainWindow : Window
     private ModelViewControl _view = null!;
     private Button _openButton = null!, _addButton = null!, _resetButton = null!, _shotButton = null!;
     private ToggleButton _wireToggle = null!, _gridToggle = null!, _texToggle = null!;
-    private TextBlock _statParts = null!, _statTris = null!, _statVerts = null!, _statTextures = null!;
-    private TextBlock _partCountText = null!, _statusText = null!, _statusRight = null!;
-    private StackPanel _partsPanel = null!, _warningList = null!;
-    private Border _noPartsBorder = null!, _warningPanel = null!, _emptyPanel = null!, _loadingPanel = null!, _viewBadge = null!;
+    private ToggleButton _tabTextures = null!, _tabParts = null!;
+    private DockPanel _texturePage = null!, _partsPage = null!;
+    private StackPanel _textureList = null!, _partsPanel = null!, _warningList = null!;
+    private Border _textureEmpty = null!, _noPartsBorder = null!, _warningPanel = null!;
+    private Border _emptyPanel = null!, _loadingPanel = null!;
+    private StackPanel _viewHud = null!;
+    private TextBlock _hudSubtitle = null!, _hudParts = null!, _hudVerts = null!, _hudTris = null!, _hudTextures = null!;
+    private TextBlock _viewHint = null!;
+    private TextBlock _textureCount = null!, _partCountText = null!, _statusText = null!, _statusRight = null!, _rendererBadge = null!;
     private TextBlock _loadingText = null!;
     private ProgressBar _loadingBar = null!;
+    private TextureViewer _viewer = null!;
 
     private SceneData? _scene;
+    private readonly List<TextureViewItem> _textureItems = new();
     private List<string> _loadWarnings = new();
     private readonly List<string> _startupFiles = new();
     private bool _busy;
     private bool _ready;
 
-    private static readonly IBrush CardBrush = new SolidColorBrush(Color.Parse("#20262E"));
-    private static readonly IBrush CardBorderBrush = new SolidColorBrush(Color.Parse("#2B333D"));
-    private static readonly IBrush PrimaryTextBrush = new SolidColorBrush(Color.Parse("#E8EDF3"));
-    private static readonly IBrush SecondaryTextBrush = new SolidColorBrush(Color.Parse("#8591A0"));
-    private static readonly IBrush MutedTextBrush = new SolidColorBrush(Color.Parse("#6F7C8B"));
-    private static readonly IBrush WarningTextBrush = new SolidColorBrush(Color.Parse("#E7C178"));
+    private static readonly IBrush PrimaryTextBrush = new SolidColorBrush(Color.Parse("#E8ECF1"));
+    private static readonly IBrush SecondaryTextBrush = new SolidColorBrush(Color.Parse("#9AA6B4"));
+    private static readonly IBrush MutedTextBrush = new SolidColorBrush(Color.Parse("#6E7987"));
+    private static readonly IBrush WarningTextBrush = new SolidColorBrush(Color.Parse("#E4B45E"));
+    private static readonly IBrush AccentChipBg = new SolidColorBrush(Color.Parse("#1B3A2C"));
+    private static readonly IBrush AccentChipFg = new SolidColorBrush(Color.Parse("#A9EDC8"));
+    private static readonly IBrush NeutralChipBg = new SolidColorBrush(Color.Parse("#262B33"));
+    private static readonly IBrush NeutralChipFg = new SolidColorBrush(Color.Parse("#8E99A6"));
+    private static readonly IBrush ThumbBg = new SolidColorBrush(Color.Parse("#0F1115"));
+    private static readonly IBrush ThumbBorder = new SolidColorBrush(Color.Parse("#2B313A"));
+    private static readonly IBrush GpuTextBrush = new SolidColorBrush(Color.Parse("#6FCB9A"));
+    private static readonly IBrush CpuTextBrush = new SolidColorBrush(Color.Parse("#8A95A3"));
 
     public MainWindow()
     {
@@ -49,6 +65,7 @@ public partial class MainWindow : Window
 
         _view.RenderCompleted += OnRenderCompleted;
         _view.RenderFailed += OnRenderFailed;
+        _viewer.Closed += OnViewerClosed;
 
         Opened += OnWindowOpened;
         _ready = true;
@@ -67,22 +84,33 @@ public partial class MainWindow : Window
         _wireToggle = C<ToggleButton>("WireToggle");
         _gridToggle = C<ToggleButton>("GridToggle");
         _texToggle = C<ToggleButton>("TexToggle");
-        _statParts = C<TextBlock>("StatParts");
-        _statTris = C<TextBlock>("StatTris");
-        _statVerts = C<TextBlock>("StatVerts");
-        _statTextures = C<TextBlock>("StatTextures");
-        _partCountText = C<TextBlock>("PartCountText");
-        _statusText = C<TextBlock>("StatusText");
-        _statusRight = C<TextBlock>("StatusRight");
+        _tabTextures = C<ToggleButton>("TabTextures");
+        _tabParts = C<ToggleButton>("TabParts");
+        _texturePage = C<DockPanel>("TexturePage");
+        _partsPage = C<DockPanel>("PartsPage");
+        _textureList = C<StackPanel>("TextureList");
+        _textureEmpty = C<Border>("TextureEmpty");
+        _textureCount = C<TextBlock>("TextureCount");
         _partsPanel = C<StackPanel>("PartsPanel");
-        _warningList = C<StackPanel>("WarningList");
+        _partCountText = C<TextBlock>("PartCountText");
         _noPartsBorder = C<Border>("NoPartsBorder");
         _warningPanel = C<Border>("WarningPanel");
+        _warningList = C<StackPanel>("WarningList");
+        _viewHud = C<StackPanel>("ViewHud");
+        _viewHint = C<TextBlock>("ViewHint");
+        _hudSubtitle = C<TextBlock>("HudSubtitle");
+        _hudParts = C<TextBlock>("HudParts");
+        _hudVerts = C<TextBlock>("HudVerts");
+        _hudTris = C<TextBlock>("HudTris");
+        _hudTextures = C<TextBlock>("HudTextures");
         _emptyPanel = C<Border>("EmptyPanel");
         _loadingPanel = C<Border>("LoadingPanel");
-        _viewBadge = C<Border>("ViewBadge");
         _loadingText = C<TextBlock>("LoadingText");
         _loadingBar = C<ProgressBar>("LoadingBar");
+        _statusText = C<TextBlock>("StatusText");
+        _statusRight = C<TextBlock>("StatusRight");
+        _rendererBadge = C<TextBlock>("RendererBadge");
+        _viewer = C<TextureViewer>("Viewer");
     }
 
     public void QueueStartupFiles(string[] args)
@@ -186,6 +214,10 @@ public partial class MainWindow : Window
             {
                 foreach (var part in result.Scene.Parts)
                     _scene.Parts.Add(part);
+                var existing = new HashSet<TextureData>(_scene.AllTextures);
+                foreach (var tex in result.Scene.AllTextures)
+                    if (existing.Add(tex))
+                        _scene.AllTextures.Add(tex);
                 _loadWarnings.AddRange(result.Warnings);
             }
             else
@@ -195,8 +227,9 @@ public partial class MainWindow : Window
             }
 
             _view.SetScene(_scene);
-            _viewBadge.IsVisible = true;
             _emptyPanel.IsVisible = false;
+            _viewHud.IsVisible = true;
+            _viewHint.IsVisible = true;
             RefreshSceneUi(sw.ElapsedMilliseconds);
         }
         catch (Exception ex)
@@ -240,34 +273,250 @@ public partial class MainWindow : Window
         _texToggle.IsEnabled = enabled;
     }
 
-    // ================= 场景信息面板 =================
+    // ================= 场景信息 =================
 
     private void RefreshSceneUi(long loadMs)
     {
         if (_scene == null) return;
-        RefreshStats();
+        RefreshHud();
+        RefreshTextureList();
         RefreshPartsList();
         RefreshWarnings();
 
-        double tris = _scene.TotalTriangles;
-        _statusText.Text = $"已加载 {_scene.Parts.Count} 个部件 · {tris:N0} 三角面 · {_scene.TotalVertices:N0} 顶点 · {_scene.TextureCount} 张贴图（{loadMs} ms）";
+        _statusText.Text =
+            $"已加载 {_scene.Parts.Count} 个部件 · {_scene.TotalTriangles:N0} 三角面 · {_scene.TotalVertices:N0} 顶点 · {_scene.TextureCount} 张贴图（{loadMs} ms）";
     }
 
-    private void RefreshStats()
+    private void RefreshHud()
     {
         if (_scene == null) return;
-        _statParts.Text = _scene.Parts.Count.ToString(CultureInfo.InvariantCulture);
-        _statTris.Text = _scene.TotalTriangles.ToString("N0", CultureInfo.InvariantCulture);
-        _statVerts.Text = _scene.TotalVertices.ToString("N0", CultureInfo.InvariantCulture);
-        _statTextures.Text = _scene.TextureCount.ToString(CultureInfo.InvariantCulture);
-        _partCountText.Text = $"{_scene.Parts.Count} 个";
-        _noPartsBorder.IsVisible = _scene.Parts.Count == 0;
+        _hudSubtitle.Text = _view.IsGpu ? "静态绑定姿态 · GPU 渲染" : "静态绑定姿态 · CPU 渲染";
+        _hudParts.Text = $"{_scene.VisiblePartCount} / {_scene.Parts.Count}";
+        _hudVerts.Text = _scene.TotalVertices.ToString("N0", CultureInfo.InvariantCulture);
+        _hudTris.Text = _scene.TotalTriangles.ToString("N0", CultureInfo.InvariantCulture);
+        _hudTextures.Text = _scene.AllTextures.Count.ToString(CultureInfo.InvariantCulture);
     }
+
+    // ================= 贴图列表 =================
+
+    private void RefreshTextureList()
+    {
+        _textureList.Children.Clear();
+        _textureItems.Clear();
+        if (_scene == null)
+        {
+            _textureCount.Text = "0 张";
+            _textureEmpty.IsVisible = true;
+            return;
+        }
+
+        var roles = new Dictionary<TextureData, List<string>>();
+        var materials = new Dictionary<TextureData, List<string>>();
+        void AddRole(TextureData? tex, string role, string material)
+        {
+            if (tex == null) return;
+            if (!roles.TryGetValue(tex, out var list))
+            {
+                list = new List<string>();
+                roles[tex] = list;
+            }
+            if (!list.Contains(role)) list.Add(role);
+            if (!materials.TryGetValue(tex, out var mats))
+            {
+                mats = new List<string>();
+                materials[tex] = mats;
+            }
+            if (!mats.Contains(material)) mats.Add(material);
+        }
+        foreach (var part in _scene.Parts)
+            foreach (var mesh in part.Meshes)
+            {
+                string matName = string.IsNullOrEmpty(mesh.Material.Name) ? "未命名材质" : mesh.Material.Name;
+                AddRole(mesh.Material.Albedo, "基础色", matName);
+                AddRole(mesh.Material.Normal, "法线", matName);
+                AddRole(mesh.Material.Metallic, "金属度", matName);
+            }
+
+        var all = _scene.AllTextures;
+        _textureEmpty.IsVisible = all.Count == 0;
+        _textureCount.Text = $"{all.Count} 张";
+
+        for (int i = 0; i < all.Count; i++)
+        {
+            var tex = all[i];
+            roles.TryGetValue(tex, out var list);
+            materials.TryGetValue(tex, out var mats);
+            _textureItems.Add(new TextureViewItem
+            {
+                Texture = tex,
+                Roles = list?.ToArray() ?? Array.Empty<string>(),
+                Materials = mats?.ToArray() ?? Array.Empty<string>(),
+            });
+        }
+
+        for (int i = 0; i < all.Count && i < 80; i++)
+        {
+            roles.TryGetValue(all[i], out var list);
+            _textureList.Children.Add(BuildTextureRow(all[i], list, i));
+        }
+    }
+
+    private void OpenTextureViewer(int index)
+    {
+        if (_textureItems.Count == 0) return;
+        _viewer.Open(_textureItems, index);
+        StatusTextSafe($"正在查看贴图：{_textureItems[Math.Clamp(index, 0, _textureItems.Count - 1)].Texture.Name}");
+    }
+
+    private void OnViewerClosed()
+    {
+        if (_scene != null)
+            _statusText.Text = $"已加载 {_scene.Parts.Count} 个部件 · {_scene.TotalTriangles:N0} 三角面 · {_scene.TotalVertices:N0} 顶点 · {_scene.TextureCount} 张贴图";
+    }
+
+    private Control BuildTextureRow(TextureData tex, List<string>? roles, int index)
+    {
+        var thumb = new Border
+        {
+            Width = 40,
+            Height = 40,
+            CornerRadius = new CornerRadius(6),
+            Background = ThumbBg,
+            BorderBrush = ThumbBorder,
+            BorderThickness = new Thickness(1),
+            ClipToBounds = true,
+            Child = new Image
+            {
+                Source = MakeThumbnail(tex, 40),
+                Stretch = Stretch.UniformToFill,
+                IsHitTestVisible = false,
+            },
+        };
+
+        var nameBlock = new TextBlock
+        {
+            Text = tex.Name,
+            FontSize = 11.5,
+            Foreground = PrimaryTextBrush,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        var chips = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 4,
+            Margin = new Thickness(0, 3, 0, 0),
+        };
+        if (roles != null && roles.Count > 0)
+        {
+            foreach (string role in roles.Take(2))
+                chips.Children.Add(MakeChip(role, accent: true));
+        }
+        else
+        {
+            chips.Children.Add(MakeChip("未引用", accent: false));
+        }
+
+        var textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 0 };
+        textStack.Children.Add(nameBlock);
+        textStack.Children.Add(chips);
+
+        var sizeBlock = new TextBlock
+        {
+            Text = $"{tex.Width}×{tex.Height}",
+            FontSize = 10,
+            Foreground = MutedTextBrush,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(6, 0, 4, 0),
+        };
+
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+        grid.Children.Add(thumb);
+        Grid.SetColumn(textStack, 1);
+        textStack.Margin = new Thickness(9, 0, 0, 0);
+        grid.Children.Add(textStack);
+        Grid.SetColumn(sizeBlock, 2);
+        grid.Children.Add(sizeBlock);
+
+        string tipRoles = roles != null && roles.Count > 0 ? string.Join(" / ", roles) : "未被当前材质引用";
+        var row = new Border
+        {
+            Classes = { "row" },
+            Child = grid,
+        };
+        var tip = $"{tex.Name}\n用途：{tipRoles}\n分辨率：{tex.Width}×{tex.Height} · Mip {tex.MipCount} 级"
+                  + (tex.HasAlpha ? " · 含透明通道" : "") + "\n点击查看大图与 R / G / B / A 各通道";
+        ToolTip.SetTip(row, tip);
+        row.PointerPressed += (_, e) =>
+        {
+            OpenTextureViewer(index);
+            e.Handled = true;
+        };
+        return row;
+    }
+
+    private static Border MakeChip(string text, bool accent) => new()
+    {
+        Background = accent ? AccentChipBg : NeutralChipBg,
+        CornerRadius = new CornerRadius(4),
+        Padding = new Thickness(5, 1, 5, 2),
+        Child = new TextBlock
+        {
+            Text = text,
+            FontSize = 9.5,
+            Foreground = accent ? AccentChipFg : NeutralChipFg,
+        },
+    };
+
+    private static WriteableBitmap MakeThumbnail(TextureData tex, int size)
+    {
+        var bmp = new WriteableBitmap(new PixelSize(size, size), new Avalonia.Vector(96, 96),
+            PixelFormat.Bgra8888, AlphaFormat.Premul);
+        if (tex.Mips.Count == 0) return bmp;
+        var mip = tex.Mips[0];
+        int sw = mip.Width, sh = mip.Height;
+        byte[] src = mip.Pixels;
+        byte[] dst = new byte[size * size * 4];
+        for (int y = 0; y < size; y++)
+        {
+            int sy = Math.Min(sh - 1, y * sh / size);
+            for (int x = 0; x < size; x++)
+            {
+                int sx = Math.Min(sw - 1, x * sw / size);
+                int si = (sy * sw + sx) * 4;
+                byte r = src[si], g = src[si + 1], b = src[si + 2], a = src[si + 3];
+                int di = (y * size + x) * 4;
+                // 预乘 alpha，避免透明区域在缩略图中显得发黑或发亮
+                dst[di] = (byte)(b * a / 255);
+                dst[di + 1] = (byte)(g * a / 255);
+                dst[di + 2] = (byte)(r * a / 255);
+                dst[di + 3] = a;
+            }
+        }
+        using (var fb = bmp.Lock())
+        {
+            int rowBytes = size * 4;
+            for (int y = 0; y < size; y++)
+                Marshal.Copy(dst, y * rowBytes, fb.Address + y * fb.RowBytes, rowBytes);
+        }
+        return bmp;
+    }
+
+    // ================= 部件列表 =================
 
     private void RefreshPartsList()
     {
         _partsPanel.Children.Clear();
-        if (_scene == null) return;
+        if (_scene == null)
+        {
+            _partCountText.Text = "0 个";
+            _noPartsBorder.IsVisible = true;
+            return;
+        }
+        _partCountText.Text = $"{_scene.Parts.Count} 个";
+        _noPartsBorder.IsVisible = _scene.Parts.Count == 0;
+
         foreach (var part in _scene.Parts)
         {
             var partRef = part;
@@ -275,7 +524,7 @@ public partial class MainWindow : Window
             {
                 IsChecked = part.Visible,
                 VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 7, 0),
+                Margin = new Thickness(0, 0, 8, 0),
                 MinWidth = 0,
                 Padding = new Thickness(0),
             };
@@ -284,7 +533,7 @@ public partial class MainWindow : Window
             var nameBlock = new TextBlock
             {
                 Text = part.DisplayName,
-                FontSize = 12.5,
+                FontSize = 12,
                 FontWeight = FontWeight.SemiBold,
                 Foreground = PrimaryTextBrush,
                 TextTrimming = TextTrimming.CharacterEllipsis,
@@ -308,11 +557,7 @@ public partial class MainWindow : Window
 
             var row = new Border
             {
-                Background = CardBrush,
-                BorderBrush = CardBorderBrush,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(9),
-                Padding = new Thickness(9, 8),
+                Classes = { "row" },
                 Child = grid,
             };
             _partsPanel.Children.Add(row);
@@ -324,7 +569,7 @@ public partial class MainWindow : Window
         if (!_ready) return;
         part.Visible = visible;
         _view.RequestRender(false);
-        RefreshStats();
+        RefreshHud();
         if (_scene != null)
             _statusText.Text = visible
                 ? $"{part.DisplayName} 已显示 · 当前可见 {_scene.VisiblePartCount}/{_scene.Parts.Count} 个部件"
@@ -356,7 +601,38 @@ public partial class MainWindow : Window
         }
     }
 
-    // ================= 工具栏与快捷键 =================
+    // ================= 页签与工具 =================
+
+    private bool _showParts;
+    private bool _updatingTabs;
+
+    private void OnTabChanged(object? sender, RoutedEventArgs e)
+    {
+        if (!_ready || _updatingTabs) return;
+        bool isPartsTab = ReferenceEquals(sender, _tabParts);
+        // 点击已经选中的页签时 ToggleButton 会自行取消选中，这里恢复为选中，保持单选语义
+        if (isPartsTab && _showParts && _tabParts.IsChecked != true)
+        {
+            _updatingTabs = true;
+            _tabParts.IsChecked = true;
+            _updatingTabs = false;
+            return;
+        }
+        if (!isPartsTab && !_showParts && _tabTextures.IsChecked != true)
+        {
+            _updatingTabs = true;
+            _tabTextures.IsChecked = true;
+            _updatingTabs = false;
+            return;
+        }
+        _showParts = isPartsTab;
+        _updatingTabs = true;
+        _tabTextures.IsChecked = !_showParts;
+        _tabParts.IsChecked = _showParts;
+        _updatingTabs = false;
+        _partsPage.IsVisible = _showParts;
+        _texturePage.IsVisible = !_showParts;
+    }
 
     private void OnResetClicked(object? sender, RoutedEventArgs e)
     {
@@ -403,7 +679,7 @@ public partial class MainWindow : Window
                 },
             });
             if (file == null) return;
-            var cap = _view.CaptureRender();
+            var cap = await _view.CaptureAsync();
             if (cap == null)
             {
                 StatusTextSafe("当前视口尚未就绪，无法截图");
@@ -432,15 +708,62 @@ public partial class MainWindow : Window
             "· 也可以把整个文件夹拖入窗口\n\n" +
             "【拼装整套装备】\n" +
             "一次拖入 AM（手臂）、BD（身体）、HD（头部）、LG（腿部）等多个 .partsbnd.dcx，程序会按同一套角色坐标自动拼合渲染；也可以用「添加部件」分批加入。\n\n" +
-            "【提示】\n" +
-            "· 左侧视口：左键旋转，右键 / Shift+左键平移，滚轮缩放，双击重置视角\n" +
-            "· 右侧列表可单独隐藏或显示某个部件，方便查看被遮挡的部位\n" +
+            "【界面说明】\n" +
+            "· 视口左上角实时显示部件、顶点、三角形与贴图数量\n" +
+            "· 右侧「贴图」页列出全部贴图及用途，点击任意贴图可打开查看器：大图缩放平移，R / G / B / A 分通道查看，并显示通道用途、像素统计与引用材质\n" +
+            "· 右侧「部件」页可单独隐藏或显示某个部件\n" +
+            "· 查看器快捷键：1–5 切换通道，← → 切换贴图，Esc 返回\n" +
+            "· 视口使用 OpenGL GPU 加速渲染；若显卡驱动不可用会自动回退到 CPU 软件渲染，并在状态栏右侧标明\n\n" +
+            "【快捷键】\n" +
+            "· 左键旋转，右键 / Shift+左键平移，滚轮缩放，双击重置视角\n" +
+            "· Ctrl+O 打开文件，R 重置视角，W 线框，G 网格，T 贴图\n" +
             "· Dark Souls 3 的 .dcx 使用 Oodle(KRAK) 压缩，程序目录需带 oo2core_9_win64.dll（已随程序附带）",
             "开始使用");
     }
 
+    private void HandleViewerKey(KeyEventArgs e)
+    {
+        bool handled = true;
+        switch (e.Key)
+        {
+            case Key.Escape:
+                _viewer.Close();
+                break;
+            case Key.Left:
+                _viewer.ShowPrev();
+                break;
+            case Key.Right:
+                _viewer.ShowNext();
+                break;
+            case Key.D1 or Key.NumPad1:
+                _viewer.SelectMode(0);
+                break;
+            case Key.D2 or Key.NumPad2:
+                _viewer.SelectMode(1);
+                break;
+            case Key.D3 or Key.NumPad3:
+                _viewer.SelectMode(2);
+                break;
+            case Key.D4 or Key.NumPad4:
+                _viewer.SelectMode(3);
+                break;
+            case Key.D5 or Key.NumPad5:
+                _viewer.SelectMode(4);
+                break;
+            default:
+                handled = false;
+                break;
+        }
+        if (handled) e.Handled = true;
+    }
+
     private void OnWindowKeyDown(object? sender, KeyEventArgs e)
     {
+        if (_viewer.IsOpen)
+        {
+            HandleViewerKey(e);
+            return;
+        }
         if (_busy) return;
         bool ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
         if (ctrl && e.Key == Key.O)
@@ -479,12 +802,28 @@ public partial class MainWindow : Window
     private void OnRenderCompleted(RenderOutput output)
     {
         if (_statusRight != null)
-            _statusRight.Text = $"渲染 {output.Milliseconds:F0} ms · {output.Width}×{output.Height}";
+            _statusRight.Text = $"渲染 {output.Milliseconds:F1} ms · {output.Width}×{output.Height}";
+        if (_rendererBadge != null)
+        {
+            if (_view.IsGpu)
+            {
+                _rendererBadge.Text = $"GPU · {output.Renderer}";
+                _rendererBadge.Foreground = GpuTextBrush;
+            }
+            else
+            {
+                _rendererBadge.Text = "CPU 软件光栅";
+                _rendererBadge.Foreground = CpuTextBrush;
+            }
+        }
+        if (_scene != null && _viewHud.IsVisible)
+            _hudSubtitle.Text = _view.IsGpu ? "静态绑定姿态 · GPU 渲染" : "静态绑定姿态 · CPU 渲染";
     }
 
     private void OnRenderFailed(Exception ex)
     {
-        StatusTextSafe("渲染失败：" + ex.Message);
+        StatusTextSafe("OpenGL 不可用，已回退到 CPU 软件渲染：" + ex.Message);
+        RefreshHud();
     }
 
     private void StatusTextSafe(string text)

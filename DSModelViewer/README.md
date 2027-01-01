@@ -1,10 +1,14 @@
 # DS 模型预览器（DSModelViewer）
 
-从 [DSAnimStudio](https://github.com/Meowmaritus/DSAnimStudio) 中拆出来的**独立魂系模型预览工具**，只保留模型预览相关的解包、解析、贴图匹配与渲染能力，做成一个可以拖放文件、也可以点「打开文件」的 Windows 桌面软件。界面语言为简体中文。
+从 [DSAnimStudio](https://github.com/Meowmaritus/DSAnimStudio) 中拆出来的**独立魂系模型预览工具**，只保留模型预览相关的解包、解析、贴图匹配与渲染能力，做成一个可以拖放文件、也可以点「打开文件」的桌面软件。界面语言为简体中文，视口默认使用 **OpenGL GPU 加速**渲染。
 
 ![界面预览](docs/preview.png)
 
-> 图中为测试模型 `AM_M_1500 + BD_M_1500 + HD_M_1500 + LG_M_1500`（黑暗之魂 3 的骑士套部件）一次拖入后自动拼装渲染的效果。
+> 图中为测试模型 `AM_M_1500 + BD_M_1500 + HD_M_1500 + LG_M_1500`（黑暗之魂 3 的骑士套部件）一次拖入后自动拼装渲染的效果，视口左上角为 Blender 风格的实时统计，右侧为贴图 / 部件页签。
+
+![贴图查看器](docs/viewer.png)
+
+> 点击右侧任意贴图会打开 ArtStation 风格的贴图查看器：大图缩放平移、R / G / B / A 分通道查看，并给出每个通道在该贴图里的具体用途、像素统计与引用材质。
 
 ## 功能
 
@@ -12,9 +16,16 @@
 - **自动解包**：内置 `DCX`（含 Oodle/KRAK）、`BND4`、`BND3`、`ZIP` 解析，`partsbnd.dcx` / `chrbnd.dcx` 等容器会自动取出其中的 `FLVER` 和 `TPF`。
 - **整套装备拼装**：一次拖入 `AM`（手臂）、`BD`（身体）、`HD`（头部）、`LG`（腿部）等多个部件，会按同一套角色坐标自动拼成完整角色；之后还可以用「添加部件」分批追加。
 - **贴图自动匹配**：按 DS3 的 `xxx_a / xxx_n / xxx_m` 命名规则匹配反照率、法线、金属度贴图；支持 BC1、BC2、BC3、BC4、BC5、BC7 DDS 解码。
-- **接近游戏观的渲染**：PBR 近似光照（GGX 高光 + 金属反射 + 程序化棚拍环境）、法线贴图、sRGB/ACES 色调映射、mip 贴图采样；深灰背景 + 绿色地面网格 + 黄色主轴，风格对齐 DSAnimStudio 的模型预览。
-- **完整的查看操作**：左键旋转、右键/Shift+左键平移、滚轮缩放、双击/R 重置视角；`W` 线框、`G` 网格、`T` 贴图；右侧面板可单独隐藏/显示每个部件，并显示部件、面数、顶点、贴图统计。
-- **PNG 截图**：一键把当前视角按视口分辨率保存为 PNG。
+- **GPU 硬件渲染（OpenGL）**：把 DSAnimStudio 的渲染管线搬到 OpenGL —— HDR（RGBA16F）离屏渲染 + MSAA + 解析 + ACES 色调映射后处理，着色器与 CPU 版共用同一套 PBR 近似（GGX 高光 + 三点光 + 程序化棚拍环境 + 法线贴图 + 金属度遮罩），观感与游戏接近。支持 OpenGL 3.3 Core 与 OpenGL ES 3.0（Windows 上 Avalonia 走 ANGLE / Direct3D11），并开启各向异性过滤与硬件 sRGB 解码。
+- **CPU 自动回退**：如果显卡驱动 / OpenGL 不可用（远程桌面、虚拟机、部分 Linux 环境），会自动回退到自研的 CPU 软件光栅化器，并在状态栏右侧标明当前是 `GPU` 还是 `CPU 软件光栅`；也可用环境变量 `DSMV_SOFTWARE=1` 强制使用 CPU 渲染。
+- **Blender 风格视口叠加**：部件 / 顶点 / 三角形 / 贴图数量直接显示在视口左上角，右上与右侧空间留给工具面板。
+- **贴图查看器（ArtStation 风格）**：
+  - 右侧「贴图」页列出 TPF 中的每一张贴图：缩略图、名称、用途标签（基础色 / 法线 / 金属度 / 未引用）、分辨率；
+  - 点击任意贴图打开全屏查看器：滚轮缩放、拖动平移、双击在「适应窗口 / 100%」间切换；
+  - 可切换「合成显示 / 红通道 R / 绿通道 G / 蓝通道 B / 透明度 A」，每个通道都有针对当前贴图用途的中文说明（例如基础色贴图的 A 是镂空遮罩、金属度贴图的 R 是金属度遮罩、法线贴图的 RG 是切线空间 X/Y）；
+  - 显示四个通道的平均值 / 最小值 / 最大值进度条、透明像素比例、Mip 级数，以及引用它的材质名；可用 ← → 在多张贴图间切换。
+- **部件管理**：「部件」页签可单独隐藏 / 显示每个部件，方便查看被遮挡的部位。
+- **PNG 截图**：一键把当前视角按视口分辨率保存为 PNG（优先从 GPU 帧缓冲读回）。
 - **中文界面**：全部菜单、状态、报错与提示均为简体中文。
 
 ## 下载与运行
@@ -29,8 +40,9 @@
 
 1. 打开软件后，把 `parts.zip`（或解包后的 4 个 `.partsbnd.dcx`）直接拖进窗口；也可以点击「打开文件」选择。
 2. 程序会自动完成 `ZIP → DCX → BND4 → FLVER + TPF` 解包、贴图解码、材质匹配，并拼装渲染。
-3. 右侧「已加载部件」的复选框可以单独开关某个部件；勾选掉不想看的部件即可观察被遮挡的位置。
-4. 点击「截图」保存当前视角的 PNG 图片。
+3. 视口左上角会显示当前部件数、顶点数、三角形数、贴图数与渲染后端；状态栏右下角显示实际帧耗时与 `GPU · OpenGL ...` / `CPU 软件光栅`。
+4. 在右侧「贴图」页点击任意贴图即可打开查看器，按 `R / G / B / A` 或数字键 `1–5` 检查各通道；按 `Esc` 返回模型。
+5. 在「部件」页可以单独开关某个部件；点击「截图」保存当前视角的 PNG 图片。
 
 ### 支持格式
 
@@ -54,6 +66,9 @@
 | `G` | 显示 / 隐藏地面网格 |
 | `T` | 开启 / 关闭贴图 |
 | `Ctrl + O` | 打开文件 |
+| 查看器内 `1`–`5` | 合成 / R / G / B / A 通道 |
+| 查看器内 `←` `→` | 上一张 / 下一张贴图 |
+| 查看器内 `Esc` | 返回模型视图 |
 
 ## 从源码构建
 
@@ -81,7 +96,7 @@ dotnet publish DSModelViewer/DSModelViewer.csproj -c Release -r win-x64 --self-c
 # 查看解析统计
 DSModelViewer --info parts.zip
 
-# 直接渲染成 PNG（默认 1000x1000，正面视角）
+# 直接渲染成 PNG（默认 1000x1000，正面视角，CPU 渲染器）
 DSModelViewer --render --out preview.png --size 800x950 parts.zip
 
 # 可选参数：--yaw 180 --pitch 6 --fov 34 --dist 3.4 --exposure 1.55 --no-tex --wire --no-grid
@@ -91,8 +106,10 @@ DSModelViewer --render --out preview.png --size 800x950 parts.zip
 
 - **模型解析**：使用 [SoulsFormatsNEXT](https://github.com/soulsmods/SoulsFormatsNEXT) 的 NuGet 包 `SoulsFormatsNEXT 2.0.0` 读取 DCX / BND / FLVER2 / TPF。
 - **贴图解码**：使用 `BCnEncoder.Net` 在 CPU 上解码 BC1~BC7 DDS；为提升预览性能，超过 1024 的贴图会按 2× 降采样并生成完整 mip 链。
-- **渲染**：自研 CPU 软件光栅化器（64×64 瓦片并行、近平面裁剪、透视校正插值、Z-Buffer、平面网格与坐标轴深度测试），不依赖显卡驱动/OpenGL，远程桌面或虚拟机中也能稳定显示。
-- **材质规则**：根据材质名中的 `Metal / Crystal / Fabric / Cloth / Leather / Rope / Belt` 推断金属度与粗糙度；DS3 的 matxml 材质在 FLVER 中没有贴图路径，因此通过 TPF 中的 `xxx_a / xxx_n / xxx_m` 后缀匹配。
+- **GPU 渲染（主路径）**：`Core/GlRenderer.cs` + `Ui/GlViewport.cs`。`GlViewport` 继承 Avalonia 的 `OpenGlControlBase`，在 GL 线程里通过 OpenTK 绑定调用 OpenGL；`GlRenderer` 使用 HDR RGBA16F 离屏 MSAA 渲染 + 解析 + 全屏三角形色调映射（ACES + gamma 2.2，背景渐变对齐参考效果），实心渲染 / 格子地面 / 坐标轴 / 线框边线分通道绘制。着色器同时兼容 `#version 330 core` 与 `#version 300 es`。窗口合成需要 GPU 后端：Windows 使用 ANGLE（Direct3D11），Linux 在启动时优先请求 X11 EGL 模式。
+- **CPU 回退**：`Core/SoftwareRenderer.cs` 为自研软件光栅化器（64×64 瓦片并行、近平面裁剪、透视校正插值、Z-Buffer、平面网格与坐标轴深度测试），在 OpenGL 初始化失败、上下文丢失或 4 秒内没有输出画面时自动接管视口；`DSMV_SOFTWARE=1` 可强制使用。
+- **贴图查看器**：`Ui/TextureViewer.axaml(.cs)`，读取已解码的 `TextureData` 顶层 Mip 生成各通道位图（合成模式做 alpha 预乘并叠加棋盘格），文字说明按贴图用途（`_a / _n / _m`）与通道区分；缩略图和查看器位图均使用 `WriteableBitmap`，不产生额外文件。
+- **材质规则**：根据材质名中的 `Metal / Crystal / Fabric / Cloth / Leather / Rope / Belt` 推断金属度与粗糙度；DS3 的 matxml 材质在 FLVER 中没有贴图路径，因此通过 TPF 中的 `xxx_a / xxx_n / xxx_m` 后缀匹配。金属度贴图只读取 R 通道乘入金属度。
 - **蒙皮**：DS3 部件 FLVER 的顶点已经是绑定姿态下的模型空间坐标（DSAnimStudio 在参考姿态下蒙皮矩阵为单位矩阵），因此静态预览直接渲染原始顶点即可。
 - **Oodle 解压**：DS3 PC 版 `partsbnd.dcx` 使用 KRAK 压缩，需要 `oo2core_9_win64.dll`；`Assets/` 中已附带，发布时会复制到程序目录，`Oodle.SearchPaths` 指向程序目录。
 
@@ -100,8 +117,9 @@ DSModelViewer --render --out preview.png --size 800x950 parts.zip
 
 - 仅支持小端序 FLVER2；暂不支持大端序 / 主机版文件与 BND2 容器。
 - 当前展示的是**静态绑定姿态**（T-Pose）。测试包内的 `BD_M_1500.anibnd` 只有 `Skeleton.hkx`，不包含动作；护甲本身也没有附带武器模型，所以暂时不会出现游戏中的持剑盾待机动作，这部分可后续再扩展动画与装备挂载。
-- 不支持 BND 内嵌的 `MTD / MATXML` 细节贴图（如 DS3 的第二套细节层），仅使用 TPF 中的 `_a / _n / _m` 三张基础贴图。
-- 软件渲染在 6~7 万面 + 1024 贴图规模下约 0.15~0.35 秒/帧；拖动时自动降为半分辨率预览，松开后恢复全分辨率。
+- 不支持 BND 内嵌的 `MTD / MATXML` 细节贴图（如 DS3 的第二套细节层），仅使用 TPF 中的 `_a / _n / _m` 三张基础贴图；`_m` 贴图的 G / B / A 通道暂未使用。
+- 在缺少 GPU 合成后端的系统（无显卡驱动的远程桌面 / 虚拟机 / Xvfb 等）上，Avalonia 的 `OpenGlControlBase` 无法初始化，程序会在 4 秒后自动回退到 CPU 软件光栅化（6~7 万面 + 1024 贴图约 0.15~0.35 秒/帧，拖动时自动降为半分辨率预览）。
+- 贴图列表最多显示前 80 张缩略图，但查看器内可翻阅全部贴图。
 
 ## 目录结构
 
@@ -109,7 +127,7 @@ DSModelViewer --render --out preview.png --size 800x950 parts.zip
 DSModelViewer/
 ├─ DSModelViewer.csproj
 ├─ Program.cs                  入口（GUI / 命令行调试）
-├─ App.axaml                   全局深色主题与控件样式
+├─ App.axaml                   全局深色主题、设计令牌与控件样式
 ├─ Assets/
 │  ├─ app.ico                  应用图标
 │  └─ oo2core_9_win64.dll      Oodle 解压库（x64）
@@ -117,25 +135,31 @@ DSModelViewer/
 │  ├─ SceneLoader.cs           DCX / BND / ZIP / FLVER / TPF 加载与材质匹配
 │  ├─ SceneModel.cs            场景、部件、网格、材质数据结构
 │  ├─ Textures.cs              DDS 解码、降采样与 mip 链
-│  ├─ SoftwareRenderer.cs      瓦片并行软件光栅化 + PBR 近似着色
+│  ├─ GlRenderer.cs            OpenGL / OpenGL ES 硬件渲染器（HDR + MSAA + 色调映射）
+│  ├─ SoftwareRenderer.cs      CPU 回退：瓦片并行软件光栅化 + PBR 近似着色
 │  ├─ OrbitCamera.cs           轨道相机与自动取景
 │  └─ PngWriter.cs             PNG 编码（截图输出）
 ├─ Ui/
-│  ├─ MainWindow.axaml(.cs)    主界面与交互逻辑
-│  ├─ ModelViewControl.cs      视口控件（鼠标、异步渲染、位图显示）
+│  ├─ MainWindow.axaml(.cs)    主界面：顶栏、视口 HUD、贴图/部件侧栏、状态栏
+│  ├─ ModelViewControl.cs      视口控件（GPU/CPU 双路径、鼠标交互、截图）
+│  ├─ GlViewport.cs            Avalonia GL 视口与渲染线程桥接
+│  ├─ TextureViewer.axaml(.cs) 贴图查看器（RGBA 分通道、用途解析、像素统计）
 │  ├─ MessageDialog.cs         中文提示对话框
 │  └─ GuiEntry.cs              Avalonia 启动入口
-└─ docs/preview.png            界面预览图
+└─ docs/
+   ├─ preview.png              界面预览图
+   └─ viewer.png               贴图查看器预览图
 ```
 
 工作流位于仓库根目录的 `.github/workflows/DSModelViewer_build.yml`，会在 `DSModelViewer/` 有改动时自动编译，也可以手动触发。
 
 ## 致谢与许可
 
-- [DSAnimStudio](https://github.com/Meowmaritus/DSAnimStudio)（GPL-3.0）：模型预览的参考实现，包括 FLVER 绑定姿态处理、DS3 材质分类与 PBR 预览风格。
+- [DSAnimStudio](https://github.com/Meowmaritus/DSAnimStudio)（GPL-3.0）：模型预览的参考实现，包括 FLVER 绑定姿态处理、DS3 材质分类、PBR 预览风格以及 HDR + MSAA + 色调映射的渲染管线。
 - [SoulsFormatsNEXT](https://github.com/soulsmods/SoulsFormatsNEXT)（GPL-3.0）：DCX / BND / FLVER / TPF 文件格式解析。
 - [BCnEncoder.NET](https://github.com/Nominom/BCnEncoder.NET)（MIT）：BC1~BC7 贴图解码。
 - [Avalonia](https://avaloniaui.net/)（MIT）：跨平台界面框架。
+- [OpenTK](https://opentk.net/)（MIT）：OpenGL 绑定。
 - `oo2core_9_win64.dll` 版权归 Epic Games / FromSoftware 所有，仅用于解压游戏自带的 Oodle 压缩数据，如介意可删除该文件并从自己的游戏目录复制。
 
 本项目遵循 GPL-3.0 许可，详见 `LICENSE`。

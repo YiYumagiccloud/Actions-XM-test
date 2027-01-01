@@ -25,6 +25,7 @@
     <PackageReference Include="Avalonia.Desktop" Version="11.3.24" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.24" />
     <PackageReference Include="BCnEncoder.Net" Version="2.2.1" />
+    <PackageReference Include="OpenTK.Graphics" Version="4.9.4" />
     <PackageReference Include="SoulsFormatsNEXT" Version="2.0.0" />
   </ItemGroup>
 
