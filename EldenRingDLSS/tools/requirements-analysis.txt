@@ -1,0 +1,5 @@
+capstone==5.0.9
+minidump==0.0.24
+numpy==2.5.5
+pillow==13.0.0
+pypdf==7.4.2

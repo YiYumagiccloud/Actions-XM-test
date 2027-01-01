@@ -1,0 +1,98 @@
+Elden Ring DLSS @VERSION@
+https://github.com/masonpetrosky/EldenRingDLSS
+
+Offline only. Start the supplied me3 profile with Steam running. Keep the game offline and
+do not use this add-on with Easy Anti-Cheat or matchmaking.
+
+Upgrading from 0.4.3 or later
+-----------------------------
+Close the game, back up the working folder and replace EldenRingDLSS.addon64. The NVIDIA
+DLLs and ReShade 6.9.1 stay the same. Keep your INI files.
+
+Upgrading from 0.4.1 or 0.4.2
+-----------------------------
+Close the game and back up the working folder. ReShade 6.8 cannot load this build.
+Copy EldenRingDLSS.addon64, nvngx_dlss.dll and nvngx_dlssd.dll together. The two DLLs
+provide NVIDIA DLSS 310.9.16. If you have ReShade 6.8 or 6.9.0, also replace ReShade64.asi
+with the full add-on build of 6.9.1 as described below. Keep your INI files. For older
+versions, start from a fresh folder. To roll back, restore your whole backed-up folder.
+
+Requirements
+------------
+- NVIDIA RTX graphics card with a current driver. Optional Frame Generation requires a
+  compatible RTX 40 or 50 series GPU and hardware-accelerated GPU scheduling on Windows.
+- ELDEN RING on Steam, App Ver. 1.17.2 or 1.17.1. New game versions may need an update.
+- me3 (ModEngine3) from https://github.com/garyttierney/me3
+- ReShade 6.9.1 with full add-on support (API 21) from https://reshade.me/
+  Use the separate full add-on download. Skip 6.9.0. The 6.9.1 patch reverts a D3D12
+  change linked to flicker and stutters in some games.
+
+Installing
+----------
+1. Extract the zip to a new folder outside the game directory. Keep EldenRingDLSS.me3
+   beside the EldenRingDLSS folder.
+2. Download ReShade 6.9.1 with full add-on support. Open the installer as an archive
+   with 7-Zip. Extract ReShade64.dll and rename it to ReShade64.asi.
+3. Put ReShade64.asi inside EldenRingDLSS, next to EldenRingDLSS.addon64, the two INI
+   files and the eight NVIDIA DLLs (nvngx_dlss*.dll and sl.*.dll).
+4. Start Steam. Double-click EldenRingDLSS.me3, or run this command from the extracted folder
+   me3 launch --auto-detect --online=false -p EldenRingDLSS.me3
+5. Press Home and open Add-ons. Check that Elden Ring DLSS appears once. F9 switches
+   between DLSS and the game's TAA and saves the selection.
+
+Already using me3 with other mods? Test the supplied profile first. Copy the [[natives]]
+entry into your offline profile, keeping the path relative to that profile. Load ReShade
+only once. If your offline setup already loads full add-on ReShade 6.9.1, put the add-on,
+EldenRingDLSS.ini and the NVIDIA DLLs next to that copy. Keep your ReShade.ini.
+
+Choosing settings
+-----------------
+- The default uses DLAA for native image quality. For more GPU headroom, try RenderScale=0.67
+  (Quality), 0.58 (Balanced) or 0.50 (Performance). 0.80 and 0.85 use Quality at the selected
+  dimensions. The render size changes immediately. Restart to apply the matching texture bias.
+- The game's normal limit is 60 FPS. At the cap, upscaling can lower GPU use without raising FPS.
+  A CPU limit can also keep the rate steady. Preset E is a lighter option for older RTX cards.
+- For distant tree shimmer try WindTrees=1 and WindTreeDistance=50. This fades tree wind
+  motion between 37.5 and 50 metres. Set the distance to 0 for unlimited range.
+- For Ray Reconstruction, turn on Ray Tracing Quality in the game and enable Ray Reconstruction
+  in the overlay. Try 67% or higher for steadier fine foliage.
+- Frame Generation is experimental and off by default. Start with FrameGeneration=2 and
+  restart the game. RTX 50 cards can also request higher multipliers or Dynamic where supported.
+  If you see flashes at high FPS or have trouble switching resolution, restore FrameGeneration=0
+  with the game closed. Try the normal 60 FPS cap separately.
+- Wine/Proton is unverified. Leave AllowProtonFG=0 and FrameGeneration=0 for normal use.
+  Testing instructions and more troubleshooting are in the support guide below.
+
+Troubleshooting
+---------------
+- If launch fails, try the supplied offline profile without other mods. Make sure Steam is
+  running and only one ReShade loader is present. With the game closed, move just
+  EldenRingDLSS.addon64 out of the folder and try again. Save each ReShade.log before relaunch.
+- If DLSS pauses with an NGX error, the game can use its own TAA. F9 retries DLSS.
+- For flashes, flipping light or stutters, tick Home > Add-ons > Elden Ring DLSS > Problem report
+  and press F8 right after you see the problem. Attach the newest zip from the reports folder to a
+  GitHub issue, or post a link to it on Nexus, which takes no files. It leaves out your Windows
+  user name, and nothing is sent by itself. Untick it afterwards.
+- When reporting a problem by hand, include your GPU, driver, game and mod versions, ReShade version,
+  resolution, HDR, scale, preset, ray tracing and Frame Generation settings. Include just the
+  relevant [ERDLSS], NGX or Streamline error lines. Remove names, paths and account IDs.
+- Tested on one Windows PC with an RTX 5070 Ti at 4K HDR and 1080p SDR. Intermittent flashes at
+  high frame rates are still under investigation.
+- https://github.com/masonpetrosky/EldenRingDLSS/blob/main/docs/support.md
+
+Uninstalling
+------------
+Close the game. Remove the supplied profile and its separate folder, or undo the entries
+you added to your own profile and restore your backup. Preserve any other mods in a shared
+folder. The supplied me3 setup leaves the game directory unchanged.
+
+Licenses
+--------
+The add-on's own code is MIT licensed (licenses\LICENSE.txt). EldenRingDLSS.addon64 contains NVIDIA's DLSS SDK
+library, and nvngx_dlss.dll, nvngx_dlssd.dll and nvngx_dlssg.dll are NVIDIA's DLSS runtime; both are under NVIDIA's
+RTX SDKs license (licenses\NVIDIA-RTX-SDKs-LICENSE.txt). The sl.*.dll files are NVIDIA Streamline
+(licenses\Streamline-LICENSE.txt), with its Reflex parts under licenses\Reflex-LICENSE.txt. The add-on also contains
+code from ReShade (licenses\ReShade-LICENSE.md) and NVIDIA's NVAPI (licenses\NVAPI-LICENSE.txt), and uses Dear
+ImGui's headers (licenses\ImGui-LICENSE.txt) and miniz (licenses\miniz-LICENSE.txt). Not affiliated with or
+endorsed by FromSoftware, Bandai Namco or NVIDIA. ELDEN RING is a trademark of its owners; NVIDIA and DLSS are
+trademarks of NVIDIA Corporation.

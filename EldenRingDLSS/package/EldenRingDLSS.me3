@@ -1,0 +1,12 @@
+profileVersion = "v1"
+start_online = false
+
+[[supports]]
+game = "eldenring"
+
+# ReShade with full add-on support, renamed to ReShade64.asi (see INSTALL.txt). It loads EldenRingDLSS.addon64
+# from the same folder. Paths are relative to this file.
+[[natives]]
+enabled = true
+load_early = true
+path = 'EldenRingDLSS/ReShade64.asi'
