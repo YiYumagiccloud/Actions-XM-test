@@ -10,7 +10,7 @@ public sealed class RenderSettings
     public bool UseTextures = true;
     public bool Wireframe = false;
     public float Exposure = 1.55f;
-    /// <summary>整体光照强度倍率（<see cref="Lighting.MinIntensity"/>..<see cref="Lighting.MaxIntensity"/>），1 为默认。</summary>
+    /// <summary>整体光照强度倍率（<see cref="Lighting.MinIntensity"/>..<see cref="Lighting.MaxIntensity"/>），默认 0.5。</summary>
     public float LightIntensity = Lighting.DefaultIntensity;
     /// <summary>光照色温：-1 冷蓝、0 中性、+1 暖黄（见 <see cref="Lighting.WarmthTint"/>）。</summary>
     public float LightWarmth = Lighting.DefaultWarmth;

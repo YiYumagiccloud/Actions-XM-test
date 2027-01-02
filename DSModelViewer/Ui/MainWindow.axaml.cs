@@ -793,7 +793,7 @@ public partial class MainWindow : Window
     {
         if (e.ClickCount != 2 || sender is not Slider slider) return;
         if (!e.GetCurrentPoint(slider).Properties.IsLeftButtonPressed) return;
-        slider.Value = ReferenceEquals(slider, _lightIntensitySlider) ? 100 : 0;
+        slider.Value = ReferenceEquals(slider, _lightIntensitySlider) ? 50 : 0;
         e.Handled = true;
     }
 
@@ -924,7 +924,7 @@ public partial class MainWindow : Window
             "默认拖入新文件会替换当前场景，也可以点「添加部件」分批加入；打开顶栏右侧的「拖入追加」开关后，直接拖入文件就会追加到当前部件，不再清掉已有部件。\n\n" +
             "【界面说明】\n" +
             "· 视口左上角实时显示部件、顶点、三角形与贴图数量\n" +
-            "· 顶栏中部的「亮度」「色温」滑块可调节整体光照：亮度缩放主光 / 补光 / 轮廓光与环境光（30%–200%，双击恢复 100%），色温偏冷或偏暖（双击恢复中性），觉得灯光太强或偏色时可直接拉低 / 校色\n" +
+            "· 顶栏中部的「亮度」「色温」滑块可调节整体光照：亮度缩放主光 / 补光 / 轮廓光与环境光（0%–200%，默认 50%，设为 0% 会关闭全部灯光，双击滑块恢复 50%），色温偏冷或偏暖（双击恢复中性），觉得灯光太强或偏色时可直接拉低 / 校色\n" +
             "· 视口右上角的圆角按钮（三条斜线图标）用于切换「材质分解视图」：在原始视图点击它进入条带选择界面（模型沿斜线分成 法线 / 反照率 / 反射率 / 光泽 / 拓扑 / 原始渲染 六个条带），点击任意条带即可全屏查看该通道；在全屏通道里再点这个按钮（或按 B）回到条带选择界面；若在条带选择界面不作选择、再点一次按钮（或再按 B），则返回原始视图。全屏查看时按 Esc 也回到条带选择界面，在条带选择界面按 Esc 直接返回原始视图\n" +
             "· 右侧「贴图」页列出全部贴图及用途，点击任意贴图可打开查看器：大图缩放平移，R / G / B / A 分通道查看，并显示通道用途、像素统计与引用材质\n" +
             "· DS3 贴图通道：_a 的 RGB 是基础色、A 是镂空遮罩；_n 的 RG 是切线空间法线 X / Y，B 是光泽度 gloss（1 − 粗糙度），不是法线 Z；_m 只有 R 是金属度遮罩\n" +

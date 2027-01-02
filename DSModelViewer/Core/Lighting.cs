@@ -8,9 +8,9 @@ namespace DSModelViewer.Core;
 /// </summary>
 public static class Lighting
 {
-    public const float MinIntensity = 0.3f;
+    public const float MinIntensity = 0f;
     public const float MaxIntensity = 2.0f;
-    public const float DefaultIntensity = 1.0f;
+    public const float DefaultIntensity = 0.5f;
     public const float DefaultWarmth = 0.0f;
 
     /// <summary>把 -1（冷蓝）~ +1（暖黄）的色温滑块映射为 RGB 乘子，0 为中性白。</summary>
@@ -22,7 +22,7 @@ public static class Lighting
         return Vector3.Lerp(Vector3.One, new Vector3(0.70f, 0.90f, 1.26f), -warmth);
     }
 
-    /// <summary>整体光照乘子：色温 × 强度，用于三盏灯、环境漫反射与棚拍环境反射。</summary>
+    /// <summary>整体光照乘子：色温 × 强度，用于三盏灯、环境漫反射与棚拍环境反射。0 表示完全熄灭。</summary>
     public static Vector3 Multiplier(RenderSettings settings)
     {
         float intensity = Math.Clamp(settings.LightIntensity, MinIntensity, MaxIntensity);

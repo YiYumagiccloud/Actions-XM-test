@@ -36,11 +36,11 @@
           <TextBlock Grid.Column="1" Text="亮度" FontSize="11.5"
                      Foreground="{StaticResource TextTertiaryBrush}" VerticalAlignment="Center" Margin="0,0,6,0"/>
           <Slider Grid.Column="2" x:Name="LightIntensitySlider" Classes="toolbar"
-                  Minimum="30" Maximum="200" Value="100" SmallChange="5" LargeChange="10"
+                  Minimum="0" Maximum="200" Value="50" SmallChange="5" LargeChange="10"
                   TickFrequency="5" IsSnapToTickEnabled="True"
                   ValueChanged="OnLightIntensityChanged"
-                  ToolTip.Tip="整体光照强度：同时缩放主光、补光、轮廓光与环境光 · 双击滑块恢复 100%"/>
-          <TextBlock Grid.Column="3" x:Name="LightIntensityText" Text="100%" FontSize="11"
+                  ToolTip.Tip="整体光照强度：0% 关闭全部灯光，200% 为两倍亮度 · 双击滑块恢复 50%"/>
+          <TextBlock Grid.Column="3" x:Name="LightIntensityText" Text="50%" FontSize="11"
                      Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"
                      Width="38" TextAlignment="Right" Margin="4,0,0,0"/>
           <TextBlock Grid.Column="4" Text="色温" FontSize="11.5"
