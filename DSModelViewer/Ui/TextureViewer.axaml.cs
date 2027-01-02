@@ -259,12 +259,11 @@ public partial class TextureViewer : UserControl
         _nextButton.IsEnabled = _items.Count > 1;
 
         BuildRoleChips(item);
-        _roleDesc.Text = RoleDescription(item.Roles);
+        ComputeStats(tex);
+        _roleDesc.Text = RoleDescription(item.Roles, tex);
         _usedByText.Text = item.Materials.Length > 0
             ? "被材质引用：" + string.Join("、", item.Materials)
             : "当前没有被任何材质引用。";
-
-        ComputeStats(tex);
 
         _mode = 0;
         _suppress = true;
@@ -416,35 +415,55 @@ public partial class TextureViewer : UserControl
         return "unknown";
     }
 
-    private static string RoleDescription(string[] roles)
+    /// <summary>用最高级 Mip 的统计判断某通道是否有内容（有变化或不是常量 0）。</summary>
+    private bool ChannelVaries(int c) => _stats != null && _stats[c, 2] - _stats[c, 1] > 2;
+    private bool ChannelHasData(int c) => ChannelVaries(c) || (_stats != null && _stats[c, 0] > 4);
+    private static string ChannelName(int c) => c == 0 ? "R" : c == 1 ? "G" : c == 2 ? "B" : "A";
+
+    private string RoleDescription(string[] roles, TextureData? tex)
     {
         if (roles.Contains("基础色"))
             return "基础色贴图（_a）：模型表面的固有色，按 sRGB 解释。RGB 是颜色本身（Dark Souls 3 的金属区域通常画得较暗），A 通道用作不透明度 / 镂空遮罩。";
         if (roles.Contains("法线"))
             return "法线 + 光泽贴图（_n）：Dark Souls 3 的打包方式很特别——R、G 是切线空间法线的 X / Y 分量，蓝色通道 B 不是法线 Z，而是光泽度 gloss（1 − 粗糙度）；A 通道在部分部件里存放附加遮罩。渲染时用 RG 重建法线 Z，B 决定表面的光滑程度与高光锐利度。";
         if (roles.Contains("金属度"))
+        {
+            int ch = tex?.GetMetalChannel() ?? 0;
+            if (ch != 0)
+                return $"金属度贴图（_m）：标准 DS3 金属度贴图是 BC4 单通道（只有 R 有数据），但这张图把灰度内容放在了 {ChannelName(ch)} 通道（R 通道为空）。程序会自动改读 {ChannelName(ch)} 作为金属度——白色表示金属（铠甲、武器），黑色表示非金属（布料、皮革），中间值为过渡；粗糙度 / 光泽不在 _m 里，而在法线贴图 _n 的蓝色通道。";
+            bool extra = ChannelHasData(1) || ChannelHasData(2);
+            if (extra)
+                return "金属度贴图（_m）：这张是 MOD 常见的 RGB 灰度图——作者没有清掉其它通道，R / G / B 都填了内容（通常三者一致）。渲染时只读取 R 通道作为金属度（白色金属、黑色非金属），其它通道不参与计算；粗糙度 / 光泽仍取自法线贴图 _n 的蓝色通道。";
             return "金属度贴图（_m）：单通道灰度图，只有 R 通道有效——白色表示金属（铠甲、武器），黑色表示非金属（布料、皮革），中间值为过渡。G、B 在这套贴图里恒为 0、A 恒为 255，都不承载信息；粗糙度 / 光泽不在这张图里，而在法线贴图 _n 的蓝色通道。";
+        }
         if (roles.Contains("反射率"))
             return "反射率贴图（_r）：高光反射颜色 F0（specular workflow），金属的反射颜色写在这里，非金属接近黑色。";
         return "该贴图没有被当前材质引用，或用途未知，仍可逐通道查看其内容。";
     }
 
-    private static string CompositeDescription(string[] roles)
+    private string CompositeDescription(string[] roles, TextureData? tex)
     {
         if (roles.Contains("基础色"))
             return "按原始 RGBA 显示基础色贴图，透明像素处露出棋盘格。";
         if (roles.Contains("法线"))
             return "按原始 RGBA 显示法线贴图：R / G 是切线空间法线方向，B 通道是光泽度而不是法线 Z，所以它不像常见的蓝紫色法线图，而是偏灰、带明暗斑块——亮的地方更光滑。";
         if (roles.Contains("金属度"))
+        {
+            int ch = tex?.GetMetalChannel() ?? 0;
+            if (ch != 0)
+                return $"按原始 RGBA 显示金属度贴图：灰度数据实际存放在 {ChannelName(ch)} 通道，渲染时自动读取该通道，越亮金属度越高。";
+            if (ChannelHasData(1) || ChannelHasData(2))
+                return "按原始 RGBA 显示金属度贴图：这是 RGB 灰度图（三个颜色通道内容一致），渲染时只读取 R 通道，越亮金属度越高。";
             return "按原始 RGBA 显示金属度贴图：只有红色通道有内容，越亮金属度越高。";
+        }
         if (roles.Contains("反射率"))
             return "按原始 RGBA 显示反射率（F0）贴图。";
         return "按原始 RGBA 显示贴图内容。";
     }
 
-    private static string ChannelDescription(string[] roles, int mode)
+    private string ChannelDescription(string[] roles, int mode, TextureData? tex)
     {
-        if (mode == 0) return CompositeDescription(roles);
+        if (mode == 0) return CompositeDescription(roles, tex);
         string kind = RoleKind(roles);
         return kind switch
         {
@@ -464,10 +483,22 @@ public partial class TextureViewer : UserControl
             },
             "metallic" => mode switch
             {
-                1 => "金属度遮罩（唯一有效的通道）：越亮金属感越强——白色为金属（高光颜色接近基础色、环境反射强），黑色为非金属（布料、皮革）。",
-                2 => "未使用。_m 是单通道（BC4）贴图，绿色通道恒为 0。",
-                3 => "未使用。蓝色通道恒为 0——粗糙度 / 光泽不在 _m 里，而在法线贴图 _n 的蓝色通道。",
-                _ => "未使用。Alpha 通道恒为 255（不透明）。",
+                1 => (tex?.GetMetalChannel() ?? 0) == 0
+                    ? "金属度遮罩：越亮金属感越强——白色为金属（高光颜色接近基础色、环境反射强），黑色为非金属（布料、皮革）。"
+                    : "这张贴图的 R 通道没有内容，金属度不使用它（程序已自动改读其它通道）。",
+                2 => (tex?.GetMetalChannel() ?? 0) == 1
+                    ? "金属度遮罩（自动识别）：作者把灰度数据放在了绿色通道，渲染时读取它作为金属度。"
+                    : ChannelHasData(1)
+                        ? "这张 MOD 贴图在绿色通道也填了内容（通常与 R 相同），但不是金属度的来源——仍然只读取 R 通道。"
+                        : "未使用。标准 _m 是单通道（BC4）贴图，绿色通道恒为 0。",
+                3 => (tex?.GetMetalChannel() ?? 0) == 2
+                    ? "金属度遮罩（自动识别）：作者把灰度数据放在了蓝色通道，渲染时读取它作为金属度。"
+                    : ChannelHasData(2)
+                        ? "这张 MOD 贴图在蓝色通道也填了内容（通常与 R 相同），但不是金属度的来源——仍然只读取 R 通道。粗糙度 / 光泽也不在 _m 里，而在法线贴图 _n 的蓝色通道。"
+                        : "未使用。蓝色通道恒为 0——粗糙度 / 光泽不在 _m 里，而在法线贴图 _n 的蓝色通道。",
+                _ => (tex?.GetMetalChannel() ?? 0) == 3
+                    ? "金属度遮罩（自动识别）：作者把灰度数据放在了 Alpha 通道，渲染时读取它作为金属度。"
+                    : "未使用。Alpha 通道不参与金属度计算（标准 _m 中恒为 255）。",
             },
             "reflectance" => mode switch
             {
@@ -495,7 +526,7 @@ public partial class TextureViewer : UserControl
         _activeBadge.Background = new SolidColorBrush(ChannelColors[_mode]);
         _activeBadgeText.Text = ModeBadges[_mode];
         _activeTitle.Text = ModeNames[_mode];
-        _activeDesc.Text = ChannelDescription(roles, _mode);
+        _activeDesc.Text = ChannelDescription(roles, _mode, tex);
 
         _statsGrid.Children.Clear();
         if (_stats != null)

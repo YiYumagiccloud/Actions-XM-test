@@ -23,6 +23,64 @@ public sealed class TextureData
     public int Height => Mips[0].Height;
     public int MipCount => Mips.Count;
 
+    // 金属度贴图采样通道缓存：-1 未检测，0=R 1=G 2=B 3=A。
+    private int _metalChannel = -1;
+
+    /// <summary>
+    /// 金属度贴图应读取的通道。DS3 原版 _m 是 BC4 单通道（只有 R 有数据），
+    /// 但不少 MOD 作者会直接塞一张完整 RGB/RGBA 灰度图：RGB 三个通道相同（读 R 即可），
+    /// 也有人把灰度图只填在 G / B / A 里。这里按内容自动选择：
+    /// 优先 R；若 R 是空的（无变化且接近 0/255）则回退到有变化的 G → B → A。
+    /// </summary>
+    public int GetMetalChannel()
+    {
+        if (_metalChannel >= 0) return _metalChannel;
+        _metalChannel = DetectMetalChannel();
+        return _metalChannel;
+    }
+
+    private int DetectMetalChannel()
+    {
+        if (Mips.Count == 0) return 0;
+        MipLevel mip = Mips[0];
+        int w = mip.Width, h = mip.Height;
+        byte[] px = mip.Pixels;
+        long n = (long)w * h;
+        if (n <= 0 || px.Length < 4) return 0;
+
+        int[] min = { 255, 255, 255, 255 };
+        int[] max = { 0, 0, 0, 0 };
+        // 大图抽样检测，避免每次打开模型都全图扫描
+        long step = Math.Max(1, n / 4096);
+        for (long k = 0; k < n; k += step)
+        {
+            int i = (int)(k * 4);
+            if (i + 3 >= px.Length) break;
+            for (int c = 0; c < 4; c++)
+            {
+                int v = px[i + c];
+                if (v < min[c]) min[c] = v;
+                if (v > max[c]) max[c] = v;
+            }
+        }
+
+        bool Varies(int c) => max[c] - min[c] > 2;
+
+        // 标准情况：R 通道本身有数据（BC4 或 R=G=B 的灰度 RGB 图）
+        if (Varies(0)) return 0;
+
+        // R 没有变化：若 R 是常量 0，优先找有变化的 G / B / A；
+        // 若 R 是常量 255（整片金属）但别的通道有变化，则可能是把遮罩放进了别的通道。
+        for (int c = 1; c < 4; c++)
+            if (Varies(c)) return c;
+
+        // 所有通道都没有变化：选最有可能承载常量灰度值的通道（R 有非零值就用 R）
+        if (max[0] > 4 || min[0] < 251) return 0;
+        for (int c = 1; c < 4; c++)
+            if (max[c] > 4 && min[c] < 251) return c;
+        return 0;
+    }
+
     public void Sample(int level, float u, float v, out float r, out float g, out float b, out float a)
     {
         level = Math.Clamp(level, 0, Mips.Count - 1);

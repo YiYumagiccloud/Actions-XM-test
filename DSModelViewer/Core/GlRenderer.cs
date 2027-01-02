@@ -116,7 +116,7 @@ public sealed class GlRenderer : IDisposable
         foreach (string n in new[]
                  {
                      "uViewProj", "uCamPos", "uKeyDir", "uKeyCol", "uFillDir", "uFillCol", "uRimDir", "uRimCol",
-                     "uSkyAmb", "uGroundAmb", "uLightMul", "uBaseColor", "uMetallicFactor", "uRoughness", "uCrystal",
+                     "uSkyAmb", "uGroundAmb", "uLightMul", "uBaseColor", "uMetallicFactor", "uRoughness", "uCrystal", "uMetalChannel",
                      "uUseTextures", "uHasAlbedo", "uHasNormal", "uHasMetal", "uHasTangent",
                      "uAlbedoTex", "uNormalTex", "uMetalTex", "uForceMode", "uDepthBias",
                      "uBreakdown", "uFocus", "uViewport", "uSlant",
@@ -563,7 +563,7 @@ public sealed class GlRenderer : IDisposable
     {
         bool albedoOn = useTextures && mat.Albedo != null;
         bool normalOn = useTextures && mat.Normal != null;
-        bool metalOn = useTextures && mat.Metallic != null && mat.MetallicFactor > 0.5f;
+        bool metalOn = useTextures && mat.Metallic != null && mat.MetallicFactor > 0.001f;
 
         GL.ActiveTexture(TextureUnit.Texture0);
         GL.BindTexture(TextureTarget.Texture2D, albedoOn ? GetTexture(mat.Albedo!, srgb: true) : _whiteTex);
@@ -579,6 +579,7 @@ public sealed class GlRenderer : IDisposable
         GL.Uniform1(_uScene["uHasTangent"], 1);
         GL.Uniform3(_uScene["uBaseColor"], mat.BaseColor.X, mat.BaseColor.Y, mat.BaseColor.Z);
         GL.Uniform1(_uScene["uMetallicFactor"], mat.MetallicFactor);
+        GL.Uniform1(_uScene["uMetalChannel"], metalOn ? mat.Metallic!.GetMetalChannel() : 0);
         GL.Uniform1(_uScene["uRoughness"], mat.Roughness);
         GL.Uniform1(_uScene["uCrystal"], mat.IsCrystal ? 1 : 0);
     }
@@ -948,6 +949,7 @@ uniform vec3 uSkyAmb, uGroundAmb;
 uniform vec3 uLightMul;
 uniform vec3 uBaseColor;
 uniform float uMetallicFactor;
+uniform int uMetalChannel;
 uniform float uRoughness;
 uniform int uCrystal;
 uniform int uUseTextures;
@@ -1076,7 +1078,11 @@ void main() {
 
     float metallic = uMetallicFactor;
     if (uUseTextures == 1 && uHasMetal == 1) {
-        metallic *= texture(uMetalTex, vUV).r;
+        // DS3 原版 _m 为 BC4 单通道（读 R）；MOD 的 RGB 灰度图同样读 R，
+        // 若作者把灰度数据放在其他通道，由 CPU 端检测后通过 uMetalChannel 指定。
+        vec4 mt = texture(uMetalTex, vUV);
+        float mv = uMetalChannel == 1 ? mt.g : uMetalChannel == 2 ? mt.b : uMetalChannel == 3 ? mt.a : mt.r;
+        metallic *= mv;
     }
     metallic = clamp(metallic, 0.0, 1.0);
     gloss = clamp(gloss, 0.0, 1.0);

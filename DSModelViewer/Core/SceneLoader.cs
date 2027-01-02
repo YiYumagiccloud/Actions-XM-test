@@ -741,6 +741,12 @@ public static class SceneLoader
         md.Normal = normal;
         md.Metallic = metallic;
 
+        // 有金属度贴图时由贴图决定金属度（系数取 1）。
+        // 材质的 naming 启发式（是否含 metal）只适用于没有贴图的模型；
+        // MOD 材质名五花八门，不能因为名字里没有 metal 就忽略金属度贴图。
+        if (metallic != null && !isCrystal)
+            md.MetallicFactor = 1.0f;
+
         if (albedo != null)
             md.BaseColor = Vector3.One;
 

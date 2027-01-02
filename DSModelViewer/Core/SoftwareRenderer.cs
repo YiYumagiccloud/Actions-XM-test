@@ -661,10 +661,9 @@ public sealed class SceneRenderer
         if (band == 2)
         {
             float metallic = mat.MetallicFactor;
-            if (ctx.UseTextures && mat.Metallic != null && mat.MetallicFactor > 0.5f)
+            if (ctx.UseTextures && mat.Metallic != null && mat.MetallicFactor > 0.001f)
             {
-                mat.Metallic.Sample(tri.Lod1, uv.X, uv.Y, out float mr, out _, out _, out _);
-                metallic *= mr;
+                metallic *= SampleMetal(mat.Metallic, tri.Lod1, uv.X, uv.Y);
             }
             byte m = (byte)(Math.Clamp(metallic, 0f, 1f) * 255f + 0.5f);
             ob = og = or = m;
@@ -746,10 +745,9 @@ public sealed class SceneRenderer
         }
 
         float metallic = mat.MetallicFactor;
-        if (ctx.UseTextures && mat.Metallic != null && mat.MetallicFactor > 0.5f)
+        if (ctx.UseTextures && mat.Metallic != null && mat.MetallicFactor > 0.001f)
         {
-            mat.Metallic.Sample(tri.Lod1, uv.X, uv.Y, out float mr, out _, out _, out _);
-            metallic *= mr;
+            metallic *= SampleMetal(mat.Metallic, tri.Lod1, uv.X, uv.Y);
         }
         metallic = Math.Clamp(metallic, 0f, 1f);
         if (metallic > 0.5f)
@@ -795,6 +793,19 @@ public sealed class SceneRenderer
         og = ToSrgbByte(color.Y);
         or = ToSrgbByte(color.X);
         return true;
+    }
+
+    /// <summary>按检测出的通道读取金属度贴图（兼容 BC4 的 R 与 RGB 灰度图 / 其他通道填充）。</summary>
+    private static float SampleMetal(TextureData tex, int lod, float u, float v)
+    {
+        tex.Sample(lod, u, v, out float r, out float g, out float b, out float a);
+        return tex.GetMetalChannel() switch
+        {
+            1 => g,
+            2 => b,
+            3 => a,
+            _ => r,
+        };
     }
 
     private static void AddLight(Vector3 N, Vector3 V, float ndv, Vector3 f0, Vector3 diffuseAlbedo, float metallic,

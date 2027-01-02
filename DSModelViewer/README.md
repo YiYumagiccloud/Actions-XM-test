@@ -31,9 +31,10 @@
   | --- | --- | --- |
   | `_a` 基础色 | RGB / A | 固有色（sRGB，金属区域画得较暗）/ 不透明度与镂空遮罩 |
   | `_n` 法线 + 光泽 | R、G / **B** / A | 切线空间法线的 X、Y（Z 由 RG 重建）/ **光泽度 gloss = 1 − 粗糙度**（不是法线 Z！）/ 部分部件的附加遮罩 |
-  | `_m` 金属度 | R / G、B、A | 金属度遮罩（单通道，白 = 金属）/ 不使用（恒为 0、0、255） |
+  | `_m` 金属度 | R / G、B、A | 金属度遮罩（单通道，白 = 金属）/ 不使用（恒为 0、0、255）；也兼容 MOD 直接放入的 RGB 灰度图 |
 
   渲染时粗糙度直接取 `_n` 的蓝色通道，金属度取 `_m` 的红色通道；整套贴图缺少对应贴图时才退回按材质名推断的近似值。
+- **金属度贴图兼容（MOD）**：原版 `_m` 是 BC4 单通道（只有 R 有数据），但有些 MOD 作者会直接把一张普通灰度图塞进去，R / G / B 三个通道都填了同样的内容。程序默认始终只读 R，所以这种 RGB 灰度图也能正常显示金属度；如果作者把灰度内容只放在 G / B / A 里（R 为空），程序会按贴图内容自动识别并改读有数据的通道。另外，只要材质带有金属度贴图，就由贴图决定金属度，不再因为材质名里没有 `metal` 而忽略贴图。
 - **光照调节（顶栏中部）**：顶栏提供两个滑块实时微调 ——「亮度」把整体光照缩放到 0%–200%（同时作用于主光、补光、轮廓光、环境光与棚拍环境反射，默认 50%；设为 0% 会关闭全部灯光，适合在极暗环境下观察材质），「色温」在冷蓝与暖黄之间偏移（默认中性），双击滑块可恢复默认。GPU 与 CPU 两条渲染路径使用同一套映射（`Core/Lighting.cs`），调到相同位置观感一致；调节只影响光照，不会改通道色值。
 - **GPU 硬件渲染（OpenGL）**：把 DSAnimStudio 的渲染管线搬到 OpenGL —— HDR（RGBA16F）离屏渲染 + MSAA + 解析 + ACES 色调映射后处理，着色器与 CPU 版共用同一套 PBR 近似（GGX 高光 + 三点光 + 程序化棚拍环境 + 法线贴图 + 金属度遮罩 + 取自法线贴图蓝通道的光泽度），观感与游戏接近。支持 OpenGL 3.3 Core 与 OpenGL ES 3.0（Windows 上 Avalonia 走 ANGLE / Direct3D11），并开启各向异性过滤与硬件 sRGB 解码。
 - **CPU 自动回退**：如果显卡驱动 / OpenGL 不可用（远程桌面、虚拟机、部分 Linux 环境），会自动回退到自研的 CPU 软件光栅化器，并在状态栏右侧标明当前是 `GPU` 还是 `CPU 软件光栅`；也可用环境变量 `DSMV_SOFTWARE=1` 强制使用 CPU 渲染。
@@ -142,8 +143,8 @@ DSModelViewer --render --out preview.png --size 800x950 parts.zip
 - **GPU 渲染（主路径）**：`Core/GlRenderer.cs` + `Ui/GlViewport.cs`。`GlViewport` 继承 Avalonia 的 `OpenGlControlBase`，在 GL 线程里通过 OpenTK 绑定调用 OpenGL；`GlRenderer` 使用 HDR RGBA16F 离屏 MSAA 渲染 + 解析 + 全屏三角形色调映射（ACES + gamma 2.2，背景渐变对齐参考效果），实心渲染 / 格子地面 / 坐标轴 / 线框边线分通道绘制。着色器同时兼容 `#version 330 core` 与 `#version 300 es`。窗口合成需要 GPU 后端：Windows 使用 ANGLE（Direct3D11），Linux 在启动时优先请求 X11 EGL 模式。
 - **CPU 回退**：`Core/SoftwareRenderer.cs` 为自研软件光栅化器（64×64 瓦片并行、近平面裁剪、透视校正插值、Z-Buffer、平面网格与坐标轴深度测试），在 OpenGL 初始化失败、上下文丢失或 4 秒内没有输出画面时自动接管视口；`DSMV_SOFTWARE=1` 可强制使用。
 - **贴图查看器**：`Ui/TextureViewer.axaml(.cs)`，读取已解码的 `TextureData` 顶层 Mip 生成各通道位图（合成模式做 alpha 预乘并叠加棋盘格），文字说明按贴图用途（`_a / _n / _m`）与通道区分；缩略图和查看器位图均使用 `WriteableBitmap`，不产生额外文件。
-- **贴图通道（DS3）**：`_a` 的 RGB 是 sRGB 基础色、A 是镂空遮罩；`_n` 的 R / G 是切线空间法线 X / Y（Z 由 `1 − x² − y²` 重建），**B 是光泽度 gloss（1 − 粗糙度）**，A 在部分部件里有附加数据但当前未读取；`_m` 是单通道（BC4）金属度遮罩，只读 R，G / B / A 无有效信息。GPU 与 CPU 两条渲染路径都按这套规则取 gloss 与 metallic。
-- **材质规则**：DS3 的 matxml 材质在 FLVER 中没有贴图路径，因此通过 TPF 中的 `xxx_a / xxx_n / xxx_m` 后缀匹配。金属度 = 材质名 Metal 系数 × `_m.R`，粗糙度 = `1 − _n.B`（取不到对应贴图时才退回按材质名中的 `Metal / Crystal / Fabric / Cloth / Leather / Rope / Belt` 推断的近似值）。
+- **贴图通道（DS3）**：`_a` 的 RGB 是 sRGB 基础色、A 是镂空遮罩；`_n` 的 R / G 是切线空间法线 X / Y（Z 由 `1 − x² − y²` 重建），**B 是光泽度 gloss（1 − 粗糙度）**，A 在部分部件里有附加数据但当前未读取；`_m` 默认是单通道（BC4）金属度遮罩，只读 R；MOD 常见的 RGB 灰度图同样只读 R，R 通道为空时按内容自动回退到 G / B / A。GPU 与 CPU 两条渲染路径都按这套规则取 gloss 与 metallic。
+- **材质规则**：DS3 的 matxml 材质在 FLVER 中没有贴图路径，因此通过 TPF 中的 `xxx_a / xxx_n / xxx_m` 后缀匹配。有金属度贴图时直接以贴图为准（系数为 1，金属度 = 贴图对应通道）；没有贴图时退回按材质名中的 `Metal / Crystal / Fabric / Cloth / Leather / Rope / Belt` 推断近似值。粗糙度 = `1 − _n.B`。
 - **蒙皮**：DS3 部件 FLVER 的顶点已经是绑定姿态下的模型空间坐标（DSAnimStudio 在参考姿态下蒙皮矩阵为单位矩阵），因此静态预览直接渲染原始顶点即可。
 - **Oodle 解压**：DS3 PC 版 `partsbnd.dcx` 使用 KRAK 压缩，需要 `oo2core_9_win64.dll`；`Assets/` 中已附带，发布时会复制到程序目录，`Oodle.SearchPaths` 指向程序目录。
 
