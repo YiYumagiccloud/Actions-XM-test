@@ -2219,9 +2219,14 @@ void TagFrameGeneration(command_list* cmd_list, resource depth, resource motion,
 
 // Returns true when DLSS replaced the draw. `screen` is CB_AA's g_vScreenPercentage: the share of the targets the
 // scene was rendered into (top-left), below 1 with the engine's dynamic resolution.
-bool ReplaceTaa(command_list* cmd_list, CmdData& data, const float screen[2]) {
+bool ReplaceTaa(command_list* cmd_list, CmdData& data, const float screen[2], bool screen_known) {
   RrEvaluation rr_evaluation;
   const uint64_t draw = ++g_taa_draws;
+  // Why the game's TAA was kept instead of DLSS; each reason is logged once so a log names the blocking step.
+  static std::atomic<uint32_t> noted{0};
+  const auto note = [](uint32_t bit, const char* text) {
+    if ((noted.fetch_or(bit) & bit) == 0) Log(reshade::log::level::info, std::string("TAA: ") + text);
+  };
   device* const dev = cmd_list->get_device();
   auto* const state = cmd_list->get_private_data<state_tracking>();
   if (state == nullptr || state->render_targets.empty()) return false;
@@ -2250,7 +2255,12 @@ bool ReplaceTaa(command_list* cmd_list, CmdData& data, const float screen[2]) {
     if (!(percentage > 0.2f && percentage < 1.0f)) return size;
     return std::min(size, std::max(1u, static_cast<uint32_t>(std::lround(size * percentage))));
   };
-  const uint32_t in_width = share(width, screen[0]), in_height = share(height, screen[1]);
+  // The TAA's own screen percentage is the share the scene was rendered at. When those constants cannot be read,
+  // the scene's screen percentage (cbSceneParam) is the same share, instead of assuming the full target.
+  float share_screen[2] = {screen[0], screen[1]};
+  if (!screen_known && have_scene && scene.screen_percentage > 0.2f && scene.screen_percentage <= 1.0f)
+    share_screen[0] = share_screen[1] = scene.screen_percentage;
+  const uint32_t in_width = share(width, share_screen[0]), in_height = share(height, share_screen[1]);
   g_render_width = width;
   g_render_height = height;
   g_input_width = in_width;
@@ -2285,6 +2295,21 @@ bool ReplaceTaa(command_list* cmd_list, CmdData& data, const float screen[2]) {
                   valid ? "" : " - inputs incomplete, keeping the game's TAA");
     SetInfo(text);
   }
+  {
+    static float last_screen[2] = {-1.0f, -1.0f};
+    static bool last_known = false;
+    if (screen[0] != last_screen[0] || screen[1] != last_screen[1] || screen_known != last_known) {
+      last_screen[0] = screen[0], last_screen[1] = screen[1], last_known = screen_known;
+      char text[256];
+      std::snprintf(text, sizeof(text),
+                    "screen percentage %.4g/%.4g (%s) -> input %ux%u of %ux%u, render scale %.3g", screen[0], screen[1],
+                    screen_known ? "read from CB_AA" : "unreadable, fallback to the scene's", in_width, in_height,
+                    width, height, g_config.render_scale.load());
+      Log(reshade::log::level::info, std::string("TAA: ") + text);
+    }
+  }
+  if (!valid || !scene_ok)
+    note(1u, "keeping the game's TAA: the inputs or the scene constants do not match (see the TAA pass line above)");
   if (!valid || !scene_ok || (!DlssEnabled() && !g_fg.attached())) return false;
   // Streamline and NGX get the same offset, also while DLSS is being switched.
   erdlss::JitterOffset counter;
@@ -2301,10 +2326,18 @@ bool ReplaceTaa(command_list* cmd_list, CmdData& data, const float screen[2]) {
     // Streamline records into the list. Below, several ways out leave this draw to the game.
     RestoreState(cmd_list, data);
   }
-  if (!DlssEnabled() || !g_nvidia_ready) return false;
+  if (!DlssEnabled() || !g_nvidia_ready) {
+    if (g_dlss_paused) note(2u, "DLSS is paused after a failure; toggle DLSS to retry");
+    else if (!g_config.enabled) note(4u, "DLSS is switched off");
+    else note(8u, "NGX/NVAPI have not finished starting; the game's TAA runs until they do");
+    return false;
+  }
 
   std::lock_guard lock(g_dlss_mutex);
-  if (!g_dlss.available()) return false;
+  if (!g_dlss.available()) {
+    note(16u, "NGX has no usable DLSS feature (see the NGX init/creation log lines)");
+    return false;
+  }
   if (g_config.render_scale < 1.0f && g_upscale_at_composite)
     return PassThroughTaa(cmd_list, data, color, target, motion, jitter_x, jitter_y, width, height, in_width, in_height);
   auto* const native = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
@@ -2333,6 +2366,17 @@ bool ReplaceTaa(command_list* cmd_list, CmdData& data, const float screen[2]) {
                                  g_dlss.feature_render_width() > in_width + kRenderSizeSlack ||
                                  g_dlss.feature_render_height() > in_height + kRenderSizeSlack)))) {
     g_recreate = true;  // the old feature may still be in flight; it is released at present once the GPU is idle
+    {
+      char text[256];
+      std::snprintf(text, sizeof(text),
+                    "recreating the DLSS feature: feature %ux%u (render %ux%u, scale %.3g, hdr %d, auto exposure %d) "
+                    "vs requested %ux%u (scale %.3g, hdr 1, auto exposure %d), input %ux%u",
+                    g_dlss.feature_width(), g_dlss.feature_height(), g_dlss.feature_render_width(),
+                    g_dlss.feature_render_height(), g_dlss.feature_scale(), g_dlss.feature_hdr() ? 1 : 0,
+                    g_dlss.feature_auto_exposure() ? 1 : 0, width, height, g_config.render_scale.load(),
+                    auto_exposure ? 1 : 0, in_width, in_height);
+      note(32u, text);
+    }
     return false;
   }
   if (!g_dlss.has_feature()) {
@@ -2358,6 +2402,14 @@ bool ReplaceTaa(command_list* cmd_list, CmdData& data, const float screen[2]) {
   if (!g_dlss.accepts(in_width, in_height) ||
       (want_rr && (g_guide_extent.load() != GuideExtent(in_width, in_height) ||
                    !g_guide_submissions.Ready(GuideExtent(in_width, in_height), g_frame.load())))) {
+    if (!g_dlss.accepts(in_width, in_height)) {
+      char text[256];
+      std::snprintf(text, sizeof(text),
+                    "render size %ux%u is outside the DLSS feature's accepted range (created for up to %ux%u, output "
+                    "%ux%u)", in_width, in_height, g_dlss.feature_render_width(), g_dlss.feature_render_height(),
+                    g_dlss.feature_width(), g_dlss.feature_height());
+      note(64u, text);
+    }
     g_scale_requested = g_frame.load();
     if (want_rr) {
       g_rr_active = false;
@@ -5234,14 +5286,16 @@ bool ReadBoundConstants(command_list* cmd_list, shader_stage stage, uint32_t reg
 }
 
 // CB_AA's screen percentages (pixel b0, byte 240) and cbPostProcessCommon's (pixel b4, byte 0). `screen` receives
-// g_vScreenPercentage, the share of the targets the scene was rendered into; it stays 1 when unreadable.
-void ObserveTaaResolution(command_list* cmd_list, float screen[2]) {
+// g_vScreenPercentage, the share of the targets the scene was rendered into; it stays 1 when unreadable. Returns
+// whether the constants could be read.
+bool ObserveTaaResolution(command_list* cmd_list, float screen[2]) {
   float aa[8], post[4];
   if (!ReadBoundConstants(cmd_list, shader_stage::pixel, 0, 240, aa, sizeof(aa)) ||
       !ReadBoundConstants(cmd_list, shader_stage::pixel, 4, 0, post, sizeof(post)))
-    return;
+    return false;
   screen[0] = aa[0];
   screen[1] = aa[1];
+  return true;
 }
 
 // Ray Reconstruction's guides, drawn at the sun light pass from the G-buffer it reads: GBuffer0 at t0, the depth at
@@ -5542,12 +5596,12 @@ bool OnDraw(command_list* cmd_list, uint32_t vertex_count, uint32_t instance_cou
     data->wind_coverage = false;
     if (g_passlog_frame.load() != 0) LogPass(cmd_list, *data);
     float screen[2] = {1, 1};
-    ObserveTaaResolution(cmd_list, screen);
+    const bool screen_known = ObserveTaaResolution(cmd_list, screen);
     if ((g_config.wind_motion || g_config.npc_motion) && g_wind_ready.load()) ResolveWind(cmd_list, *data);
     if (g_config.wind_motion && g_port_ready.load()) MergeWind(cmd_list, *data);
     if (g_config.object_blur && BlurRunning()) ObjectBlurTransform(cmd_list, *data);  // before ReplaceTaa's stretch
     if (g_dump_remaining.load() > 0) DumpTaaInputs(cmd_list, screen);
-    return ReplaceTaa(cmd_list, *data, screen);
+    return ReplaceTaa(cmd_list, *data, screen, screen_known);
   }
   DrawFix fix;
   if (data->post_fix) CorrectPostPass(cmd_list, *data, false, &fix);
