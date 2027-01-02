@@ -28,31 +28,59 @@
                   ToolTip.Tip="重置相机并重新取景（R）"/>
         </StackPanel>
 
-        <!-- 光照调节：整体亮度 + 色温 -->
-        <Grid Grid.Column="1" ColumnDefinitions="Auto,Auto,*,Auto,Auto,*,Auto"
-              Margin="16,0" MaxWidth="500" HorizontalAlignment="Stretch" VerticalAlignment="Center">
+        <!-- 光照调节：整体亮度 + 色温 + 方向 + 聚焦 -->
+        <Grid Grid.Column="1" ColumnDefinitions="Auto,*,*,*,*"
+              Margin="16,0" MaxWidth="640" HorizontalAlignment="Stretch" VerticalAlignment="Center">
           <TextBlock Text="光照" FontSize="11.5" FontWeight="SemiBold"
                      Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,10,0"/>
-          <TextBlock Grid.Column="1" Text="亮度" FontSize="11.5"
-                     Foreground="{StaticResource TextTertiaryBrush}" VerticalAlignment="Center" Margin="0,0,6,0"/>
-          <Slider Grid.Column="2" x:Name="LightIntensitySlider" Classes="toolbar"
-                  Minimum="0" Maximum="200" Value="50" SmallChange="5" LargeChange="10"
-                  TickFrequency="5" IsSnapToTickEnabled="True"
-                  ValueChanged="OnLightIntensityChanged"
-                  ToolTip.Tip="整体光照强度：0% 关闭全部灯光，200% 为两倍亮度 · 双击滑块恢复 50%"/>
-          <TextBlock Grid.Column="3" x:Name="LightIntensityText" Text="50%" FontSize="11"
-                     Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"
-                     Width="38" TextAlignment="Right" Margin="4,0,0,0"/>
-          <TextBlock Grid.Column="4" Text="色温" FontSize="11.5"
-                     Foreground="{StaticResource TextTertiaryBrush}" VerticalAlignment="Center" Margin="14,0,6,0"/>
-          <Slider Grid.Column="5" x:Name="LightWarmthSlider" Classes="toolbar"
-                  Minimum="-100" Maximum="100" Value="0" SmallChange="5" LargeChange="10"
-                  TickFrequency="5" IsSnapToTickEnabled="True"
-                  ValueChanged="OnLightWarmthChanged"
-                  ToolTip.Tip="光照色温：向左偏冷（蓝），向右偏暖（黄）· 双击滑块恢复中性"/>
-          <TextBlock Grid.Column="6" x:Name="LightWarmthText" Text="中性" FontSize="11"
-                     Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"
-                     Width="48" TextAlignment="Right" Margin="4,0,0,0"/>
+          <Grid Grid.Column="1" ColumnDefinitions="Auto,*,Auto" Margin="0,0,10,0">
+            <TextBlock Text="亮度" FontSize="11.5"
+                       Foreground="{StaticResource TextTertiaryBrush}" VerticalAlignment="Center" Margin="0,0,5,0"/>
+            <Slider Grid.Column="1" x:Name="LightIntensitySlider" Classes="toolbar"
+                    Minimum="0" Maximum="200" Value="50" SmallChange="5" LargeChange="10"
+                    TickFrequency="5" IsSnapToTickEnabled="True"
+                    ValueChanged="OnLightIntensityChanged"
+                    ToolTip.Tip="整体光照强度：0% 关闭全部灯光，200% 为两倍亮度 · 双击滑块恢复 50%"/>
+            <TextBlock Grid.Column="2" x:Name="LightIntensityText" Text="50%" FontSize="11"
+                       Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"
+                       Width="34" TextAlignment="Right" Margin="4,0,0,0"/>
+          </Grid>
+          <Grid Grid.Column="2" ColumnDefinitions="Auto,*,Auto" Margin="0,0,10,0">
+            <TextBlock Text="色温" FontSize="11.5"
+                       Foreground="{StaticResource TextTertiaryBrush}" VerticalAlignment="Center" Margin="0,0,5,0"/>
+            <Slider Grid.Column="1" x:Name="LightWarmthSlider" Classes="toolbar"
+                    Minimum="-100" Maximum="100" Value="0" SmallChange="5" LargeChange="10"
+                    TickFrequency="5" IsSnapToTickEnabled="True"
+                    ValueChanged="OnLightWarmthChanged"
+                    ToolTip.Tip="光照色温：向左偏冷（蓝），向右偏暖（黄）· 双击滑块恢复中性"/>
+            <TextBlock Grid.Column="2" x:Name="LightWarmthText" Text="中性" FontSize="11"
+                       Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"
+                       Width="42" TextAlignment="Right" Margin="4,0,0,0"/>
+          </Grid>
+          <Grid Grid.Column="3" ColumnDefinitions="Auto,*,Auto" Margin="0,0,10,0">
+            <TextBlock Text="方向" FontSize="11.5"
+                       Foreground="{StaticResource TextTertiaryBrush}" VerticalAlignment="Center" Margin="0,0,5,0"/>
+            <Slider Grid.Column="1" x:Name="LightAngleSlider" Classes="toolbar"
+                    Minimum="0" Maximum="360" Value="0" SmallChange="5" LargeChange="30"
+                    TickFrequency="5" IsSnapToTickEnabled="True"
+                    ValueChanged="OnLightAngleChanged"
+                    ToolTip.Tip="光照方向角度（0°–360°）：绕模型旋转整套主光 / 补光 / 轮廓光，0° 为默认布光 · 双击滑块恢复 0°"/>
+            <TextBlock Grid.Column="2" x:Name="LightAngleText" Text="0°" FontSize="11"
+                       Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"
+                       Width="30" TextAlignment="Right" Margin="4,0,0,0"/>
+          </Grid>
+          <Grid Grid.Column="4" ColumnDefinitions="Auto,*,Auto">
+            <TextBlock Text="聚焦" FontSize="11.5"
+                       Foreground="{StaticResource TextTertiaryBrush}" VerticalAlignment="Center" Margin="0,0,5,0"/>
+            <Slider Grid.Column="1" x:Name="LightFocusSlider" Classes="toolbar"
+                    Minimum="0" Maximum="100" Value="0" SmallChange="5" LargeChange="10"
+                    TickFrequency="5" IsSnapToTickEnabled="True"
+                    ValueChanged="OnLightFocusChanged"
+                    ToolTip.Tip="光照聚焦：0% 为原来的宽泛散光，数值越大主光越收拢成聚光、中心更亮边缘渐暗 · 双击滑块恢复 0%（散光）"/>
+            <TextBlock Grid.Column="2" x:Name="LightFocusText" Text="散光" FontSize="11"
+                       Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"
+                       Width="38" TextAlignment="Right" Margin="4,0,0,0"/>
+          </Grid>
         </Grid>
 
         <!-- 视口开关 -->

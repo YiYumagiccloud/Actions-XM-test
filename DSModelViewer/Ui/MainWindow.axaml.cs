@@ -24,8 +24,8 @@ public partial class MainWindow : Window
     private ToggleButton _wireToggle = null!, _gridToggle = null!, _texToggle = null!;
     private Button _breakdownButton = null!;
     private BreakdownOverlay _breakdownOverlay = null!;
-    private Slider _lightIntensitySlider = null!, _lightWarmthSlider = null!;
-    private TextBlock _lightIntensityText = null!, _lightWarmthText = null!;
+    private Slider _lightIntensitySlider = null!, _lightWarmthSlider = null!, _lightAngleSlider = null!, _lightFocusSlider = null!;
+    private TextBlock _lightIntensityText = null!, _lightWarmthText = null!, _lightAngleText = null!, _lightFocusText = null!;
     private ToggleSwitch _appendDropSwitch = null!;
     private ToggleButton _tabTextures = null!, _tabParts = null!;
     private DockPanel _texturePage = null!, _partsPage = null!;
@@ -107,11 +107,17 @@ public partial class MainWindow : Window
         _breakdownButton.IsEnabled = false;
         _lightIntensitySlider = C<Slider>("LightIntensitySlider");
         _lightWarmthSlider = C<Slider>("LightWarmthSlider");
+        _lightAngleSlider = C<Slider>("LightAngleSlider");
+        _lightFocusSlider = C<Slider>("LightFocusSlider");
         // 双击滑块恢复默认：用 tunnel 事件在第二次按下时拦截，避免先被滑到点击位置
         _lightIntensitySlider.AddHandler(PointerPressedEvent, OnLightSliderDoubleClicked, RoutingStrategies.Tunnel);
         _lightWarmthSlider.AddHandler(PointerPressedEvent, OnLightSliderDoubleClicked, RoutingStrategies.Tunnel);
+        _lightAngleSlider.AddHandler(PointerPressedEvent, OnLightSliderDoubleClicked, RoutingStrategies.Tunnel);
+        _lightFocusSlider.AddHandler(PointerPressedEvent, OnLightSliderDoubleClicked, RoutingStrategies.Tunnel);
         _lightIntensityText = C<TextBlock>("LightIntensityText");
         _lightWarmthText = C<TextBlock>("LightWarmthText");
+        _lightAngleText = C<TextBlock>("LightAngleText");
+        _lightFocusText = C<TextBlock>("LightFocusText");
         _appendDropSwitch = C<ToggleSwitch>("AppendDropSwitch");
         _tabTextures = C<ToggleButton>("TabTextures");
         _tabParts = C<ToggleButton>("TabParts");
@@ -772,6 +778,22 @@ public partial class MainWindow : Window
         ApplyLightWarmthTint(warmth);
     }
 
+    private void OnLightAngleChanged(object? sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (!_ready) return;
+        float angle = (float)_lightAngleSlider.Value;
+        _view.SetLightAngle(angle);
+        _lightAngleText.Text = $"{(int)Math.Round(angle)}°";
+    }
+
+    private void OnLightFocusChanged(object? sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (!_ready) return;
+        float focus = (float)(_lightFocusSlider.Value / 100.0);
+        _view.SetLightFocus(focus);
+        _lightFocusText.Text = focus < 0.02f ? "散光" : $"{Math.Round(focus * 100)}%";
+    }
+
     /// <summary>让色温滑块自身的已填充轨道与圆点随色温变色（暖=橙，冷=蓝，中性=浅灰）。</summary>
     private void ApplyLightWarmthTint(float warmth)
     {
@@ -793,7 +815,8 @@ public partial class MainWindow : Window
     {
         if (e.ClickCount != 2 || sender is not Slider slider) return;
         if (!e.GetCurrentPoint(slider).Properties.IsLeftButtonPressed) return;
-        slider.Value = ReferenceEquals(slider, _lightIntensitySlider) ? 50 : 0;
+        if (ReferenceEquals(slider, _lightIntensitySlider)) slider.Value = 50;
+        else slider.Value = 0; // 色温回中性、方向回 0°、聚焦回 0%（散光）
         e.Handled = true;
     }
 
@@ -924,7 +947,7 @@ public partial class MainWindow : Window
             "默认拖入新文件会替换当前场景，也可以点「添加部件」分批加入；打开顶栏右侧的「拖入追加」开关后，直接拖入文件就会追加到当前部件，不再清掉已有部件。\n\n" +
             "【界面说明】\n" +
             "· 视口左上角实时显示部件、顶点、三角形与贴图数量\n" +
-            "· 顶栏中部的「亮度」「色温」滑块可调节整体光照：亮度缩放主光 / 补光 / 轮廓光与环境光（0%–200%，默认 50%，设为 0% 会关闭全部灯光，双击滑块恢复 50%），色温偏冷或偏暖（双击恢复中性），觉得灯光太强或偏色时可直接拉低 / 校色\n" +
+            "· 顶栏中部的光照滑块：亮度缩放主光 / 补光 / 轮廓光与环境光（0%–200%，默认 50%，设为 0% 会关闭全部灯光）；色温偏冷或偏暖；方向（0°–360°）绕模型旋转整套灯光，模型不方便转动时可以转光看不同角度；聚焦（0%–100%）从原来的宽泛散光逐渐收拢成聚光，中心更亮、边缘渐暗。四个滑块都支持双击恢复默认（50% / 中性 / 0° / 散光）\n" +
             "· 视口右上角的圆角按钮（三条斜线图标）用于切换「材质分解视图」：在原始视图点击它进入条带选择界面（模型沿斜线分成 法线 / 反照率 / 反射率 / 光泽 / 拓扑 / 原始渲染 六个条带），点击任意条带即可全屏查看该通道；在全屏通道里再点这个按钮（或按 B）回到条带选择界面；若在条带选择界面不作选择、再点一次按钮（或再按 B），则返回原始视图。全屏查看时按 Esc 也回到条带选择界面，在条带选择界面按 Esc 直接返回原始视图\n" +
             "· 右侧「贴图」页列出全部贴图及用途，点击任意贴图可打开查看器：大图缩放平移，R / G / B / A 分通道查看，并显示通道用途、像素统计与引用材质\n" +
             "· DS3 贴图通道：_a 的 RGB 是基础色、A 是镂空遮罩；_n 的 RG 是切线空间法线 X / Y，B 是光泽度 gloss（1 − 粗糙度），不是法线 Z；_m 默认只有 R 是金属度遮罩，MOD 的 RGB 灰度图同样只读 R，R 为空时会自动识别 G / B / A\n" +

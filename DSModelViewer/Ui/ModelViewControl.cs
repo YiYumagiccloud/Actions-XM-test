@@ -187,6 +187,24 @@ public sealed class ModelViewControl : Panel
         RequestRender(false);
     }
 
+    /// <summary>光照方向角度（0–360°）：绕相机上方向旋转三点布光。</summary>
+    public void SetLightAngle(float degrees)
+    {
+        degrees = ((degrees % 360f) + 360f) % 360f;
+        if (Math.Abs(_settings.LightAngle - degrees) < 1e-4f) return;
+        _settings.LightAngle = degrees;
+        RequestRender(false);
+    }
+
+    /// <summary>光照聚焦：0 = 散光（原三点光），1 = 强聚光。</summary>
+    public void SetLightFocus(float focus)
+    {
+        focus = Math.Clamp(focus, 0f, 1f);
+        if (Math.Abs(_settings.LightFocus - focus) < 1e-4f) return;
+        _settings.LightFocus = focus;
+        RequestRender(false);
+    }
+
     /// <summary>切换材质分解视图（斜切条带：法线 / 反照率 / 反射率 / 光泽 / 拓扑 / 原始渲染）。</summary>
     public void SetBreakdown(bool enabled)
     {
@@ -284,6 +302,8 @@ public sealed class ModelViewControl : Panel
         Exposure = _settings.Exposure,
         LightIntensity = _settings.LightIntensity,
         LightWarmth = _settings.LightWarmth,
+        LightAngle = _settings.LightAngle,
+        LightFocus = _settings.LightFocus,
         Breakdown = _settings.Breakdown,
         BreakdownFocus = _settings.BreakdownFocus,
     };

@@ -14,6 +14,10 @@ public sealed class RenderSettings
     public float LightIntensity = Lighting.DefaultIntensity;
     /// <summary>光照色温：-1 冷蓝、0 中性、+1 暖黄（见 <see cref="Lighting.WarmthTint"/>）。</summary>
     public float LightWarmth = Lighting.DefaultWarmth;
+    /// <summary>光照方向角度（0–360°）：绕相机上方向旋转三点布光，0° 为默认。</summary>
+    public float LightAngle = Lighting.DefaultAngle;
+    /// <summary>光照聚焦（0 = 散光 / 原三点光，1 = 强聚光）。</summary>
+    public float LightFocus = Lighting.DefaultFocus;
     /// <summary>材质分解视图：沿斜线分条带显示 法线 / 反照率 / 反射率 / 光泽 / 拓扑 / 原始渲染。</summary>
     public bool Breakdown = false;
     /// <summary>分解视图下的全屏通道：-1 为斜切分条带；0..4 为 法线 / 反照率 / 反射率 / 光泽 / 拓扑。</summary>
@@ -82,6 +86,8 @@ public sealed class SceneRenderer
         public Vector3 KeyDir, FillDir, RimDir;
         public Vector3 KeyCol, FillCol, RimCol;
         public Vector3 EnvKey, EnvFill, EnvRim;
+        public Vector3 KeyPos;
+        public float Focus;
         public Vector3 SkyAmb, GroundAmb;
         /// <summary>光照乘子（色温 × 强度），同时作用于三盏灯、环境漫反射与棚拍环境反射。</summary>
         public Vector3 LightMul;
@@ -167,7 +173,7 @@ public sealed class SceneRenderer
         float tanHalf = MathF.Tan(camera.FovYDeg * 0.5f * MathF.PI / 180f);
         float aspect = width / (float)height;
 
-        var ctx = BuildShadeContext(camPos, camRight, camUp, toCam, settings);
+        var ctx = BuildShadeContext(camPos, camRight, camUp, toCam, camera.Target, camera.Distance, settings);
 
         // 瓦片列表
         int tilesX = (width + TileSize - 1) / TileSize;
@@ -239,19 +245,22 @@ public sealed class SceneRenderer
         return output;
     }
 
-    private static ShadeContext BuildShadeContext(Vector3 camPos, Vector3 right, Vector3 up, Vector3 toCam, RenderSettings settings)
+    private static ShadeContext BuildShadeContext(Vector3 camPos, Vector3 right, Vector3 up, Vector3 toCam,
+        Vector3 target, float camDistance, RenderSettings settings)
     {
-        Vector3 key = Vector3.Normalize(-0.46f * right + 0.62f * up + 0.64f * toCam);
-        Vector3 fill = Vector3.Normalize(0.72f * right + 0.10f * up + 0.64f * toCam);
-        Vector3 rim = Vector3.Normalize(0.25f * right + 0.42f * up - 0.88f * toCam);
+        Lighting.ComputeLightDirs(right, up, toCam, settings.LightAngle, out Vector3 key, out Vector3 fill, out Vector3 rim);
         Vector3 mul = Lighting.Multiplier(settings);
+        float focus = Math.Clamp(settings.LightFocus, 0f, 1f);
+        Vector3 keyPos = target + key * Lighting.KeyLightDistance(camDistance);
         return new ShadeContext
         {
             CamPos = camPos,
             KeyDir = key,
             FillDir = fill,
             RimDir = rim,
-            KeyCol = new Vector3(4.75f, 4.50f, 4.15f) * mul,
+            KeyPos = keyPos,
+            Focus = focus,
+            KeyCol = new Vector3(4.75f, 4.50f, 4.15f) * mul * Lighting.FocusBoost(focus),
             FillCol = new Vector3(1.30f, 1.50f, 1.85f) * mul,
             RimCol = new Vector3(2.60f, 3.00f, 3.55f) * mul,
             EnvKey = key,
@@ -765,8 +774,17 @@ public sealed class SceneRenderer
 
         Vector3 color = Vector3.Zero;
 
-        // 直接光照（三点式棚拍光）
-        AddLight(N, V, ndv, f0, diffuseAlbedo, metallic, rough, ctx.KeyDir, ctx.KeyCol, ref color);
+        // 直接光照（三点式棚拍光；聚光开启时主光改为朝模型中心照射的聚光灯）
+        Vector3 keyL = ctx.KeyDir;
+        float keyAtten = 1f;
+        if (ctx.Focus > 0.001f)
+        {
+            Vector3 toLight = ctx.KeyPos - P;
+            float tlen = toLight.Length();
+            if (tlen > 1e-6f) keyL = toLight / tlen;
+            keyAtten = Lighting.FocusAttenuation(P, ctx.KeyPos, ctx.KeyDir, ctx.Focus);
+        }
+        AddLight(N, V, ndv, f0, diffuseAlbedo, metallic, rough, keyL, ctx.KeyCol * keyAtten, ref color);
         AddLight(N, V, ndv, f0, diffuseAlbedo, metallic, rough, ctx.FillDir, ctx.FillCol, ref color);
         AddLight(N, V, ndv, f0, diffuseAlbedo, metallic, rough, ctx.RimDir, ctx.RimCol, ref color);
 

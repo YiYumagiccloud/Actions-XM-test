@@ -228,7 +228,7 @@
     <Style Selector="Slider.toolbar">
       <Setter Property="Background" Value="#3A424D"/>
       <Setter Property="Foreground" Value="#2BD17E"/>
-      <Setter Property="MinWidth" Value="64"/>
+      <Setter Property="MinWidth" Value="36"/>
       <Setter Property="Height" Value="22"/>
       <Setter Property="MinHeight" Value="0"/>
       <Setter Property="Padding" Value="0"/>

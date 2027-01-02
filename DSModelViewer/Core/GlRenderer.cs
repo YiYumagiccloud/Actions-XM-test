@@ -116,7 +116,7 @@ public sealed class GlRenderer : IDisposable
         foreach (string n in new[]
                  {
                      "uViewProj", "uCamPos", "uKeyDir", "uKeyCol", "uFillDir", "uFillCol", "uRimDir", "uRimCol",
-                     "uSkyAmb", "uGroundAmb", "uLightMul", "uBaseColor", "uMetallicFactor", "uRoughness", "uCrystal", "uMetalChannel",
+                     "uSkyAmb", "uGroundAmb", "uLightMul", "uKeyPos", "uLightFocus", "uBaseColor", "uMetallicFactor", "uRoughness", "uCrystal", "uMetalChannel",
                      "uUseTextures", "uHasAlbedo", "uHasNormal", "uHasMetal", "uHasTangent",
                      "uAlbedoTex", "uNormalTex", "uMetalTex", "uForceMode", "uDepthBias",
                      "uBreakdown", "uFocus", "uViewport", "uSlant",
@@ -324,9 +324,7 @@ public sealed class GlRenderer : IDisposable
 
         camera.GetBasis(out Vector3 camPos, out Vector3 camRight, out Vector3 camUp, out Vector3 camForward);
         Vector3 toCam = -camForward;
-        Vector3 keyDir = Vector3.Normalize(-0.46f * camRight + 0.62f * camUp + 0.64f * toCam);
-        Vector3 fillDir = Vector3.Normalize(0.72f * camRight + 0.10f * camUp + 0.64f * toCam);
-        Vector3 rimDir = Vector3.Normalize(0.25f * camRight + 0.42f * camUp - 0.88f * toCam);
+        Lighting.ComputeLightDirs(camRight, camUp, toCam, settings.LightAngle, out Vector3 keyDir, out Vector3 fillDir, out Vector3 rimDir);
 
         var view = Matrix4x4.CreateLookAt(camPos, camera.Target, Vector3.UnitY);
         var proj = Matrix4x4.CreatePerspectiveFieldOfView(camera.FovYDeg * MathF.PI / 180f, width / (float)height, NearPlane, FarPlane);
@@ -361,8 +359,13 @@ public sealed class GlRenderer : IDisposable
         GL.UniformMatrix4(_uScene["uViewProj"], 1, false, vpData);
         GL.Uniform3(_uScene["uCamPos"], camPos.X, camPos.Y, camPos.Z);
         Vector3 lightMul = Lighting.Multiplier(settings);
+        float lightFocus = Math.Clamp(settings.LightFocus, 0f, 1f);
+        float focusBoost = Lighting.FocusBoost(lightFocus);
+        Vector3 keyPos = camera.Target + keyDir * Lighting.KeyLightDistance(camera.Distance);
         GL.Uniform3(_uScene["uKeyDir"], keyDir.X, keyDir.Y, keyDir.Z);
-        GL.Uniform3(_uScene["uKeyCol"], 4.75f * lightMul.X, 4.50f * lightMul.Y, 4.15f * lightMul.Z);
+        GL.Uniform3(_uScene["uKeyCol"], 4.75f * lightMul.X * focusBoost, 4.50f * lightMul.Y * focusBoost, 4.15f * lightMul.Z * focusBoost);
+        GL.Uniform3(_uScene["uKeyPos"], keyPos.X, keyPos.Y, keyPos.Z);
+        GL.Uniform1(_uScene["uLightFocus"], lightFocus);
         GL.Uniform3(_uScene["uFillDir"], fillDir.X, fillDir.Y, fillDir.Z);
         GL.Uniform3(_uScene["uFillCol"], 1.30f * lightMul.X, 1.50f * lightMul.Y, 1.85f * lightMul.Z);
         GL.Uniform3(_uScene["uRimDir"], rimDir.X, rimDir.Y, rimDir.Z);
@@ -945,6 +948,8 @@ out vec4 outColor;
 
 uniform vec3 uCamPos;
 uniform vec3 uKeyDir, uKeyCol, uFillDir, uFillCol, uRimDir, uRimCol;
+uniform vec3 uKeyPos;
+uniform float uLightFocus;
 uniform vec3 uSkyAmb, uGroundAmb;
 uniform vec3 uLightMul;
 uniform vec3 uBaseColor;
@@ -1120,7 +1125,19 @@ void main() {
     vec3 diffuseAlbedo = albedo * (1.0 - metallic);
 
     vec3 color = vec3(0.0);
-    addLight(N, V, ndv, f0, diffuseAlbedo, uKeyDir, uKeyCol, color);
+    vec3 keyL = uKeyDir;
+    float keyAtten = 1.0;
+    if (uLightFocus > 0.001) {
+        vec3 toLight = uKeyPos - vWorldPos;
+        float tlen = length(toLight);
+        if (tlen > 1e-6) keyL = toLight / tlen;
+        float cosCone = dot(keyL, uKeyDir);
+        float inner = cos(radians(mix(55.0, 12.0, uLightFocus)));
+        float outer = cos(radians(mix(110.0, 26.0, uLightFocus)));
+        float cone = smoothstep(outer, inner, cosCone);
+        keyAtten = mix(1.0, cone, uLightFocus);
+    }
+    addLight(N, V, ndv, f0, diffuseAlbedo, keyL, uKeyCol * keyAtten, color);
     addLight(N, V, ndv, f0, diffuseAlbedo, uFillDir, uFillCol, color);
     addLight(N, V, ndv, f0, diffuseAlbedo, uRimDir, uRimCol, color);
 
